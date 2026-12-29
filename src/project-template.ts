@@ -33,8 +33,15 @@ const eslintSupportDependencies = {
 export function projectFiles(
   projectName: string,
   selection: FeatureSelection,
-  /** Example code and its tests, which a new project starts with and a merge leaves out. */
-  { examples }: { readonly examples: boolean },
+  {
+    examples,
+    installed = [],
+  }: {
+    /** Example code and its tests, which a new project starts with and a merge leaves out. */
+    readonly examples: boolean;
+    /** What an existing project already has from earlier commands. */
+    readonly installed?: readonly string[];
+  },
 ): Readonly<Record<string, string>> {
   const files: Record<string, string> = {
     "package.json": packageJson(projectName, selection, examples),
@@ -90,7 +97,10 @@ export function projectFiles(
     files["stryker.config.mjs"] = strykerConfig(selection);
   }
   if (has(selection, "github-actions")) {
-    files[".github/workflows/ci.yml"] = githubWorkflow(selection);
+    files[".github/workflows/ci.yml"] = githubWorkflow(
+      selection,
+      has(selection, "mutation-testing") || installed.includes("mutation-testing"),
+    );
   }
   if (has(selection, "gitleaks")) {
     files[".gitleaks.toml"] = text`
@@ -610,7 +620,7 @@ function greetingTest(names = "describe, expect, it"): string {
   `;
 }
 
-function githubWorkflow(selection: FeatureSelection): string {
+function githubWorkflow(selection: FeatureSelection, mutation: boolean): string {
   const packageManagerSetup =
     selection.packageManager === "pnpm"
       ? [
@@ -645,7 +655,7 @@ function githubWorkflow(selection: FeatureSelection): string {
     `      - run: ${selection.packageManager} install --frozen-lockfile`,
     `      - run: ${selection.packageManager} check`,
   ];
-  if (has(selection, "mutation-testing")) {
+  if (mutation) {
     lines.push(`      - run: ${packageScriptCommand(selection.packageManager, "mutation")}`);
   }
   if (has(selection, "dependency-audit")) {
@@ -803,7 +813,7 @@ function has(selection: FeatureSelection, feature: FeatureId): boolean {
   return selection.features.includes(feature);
 }
 
-function packageScriptCommand(packageManager: PackageManager, script: string): string {
+export function packageScriptCommand(packageManager: PackageManager, script: string): string {
   return packageManager === "bun" ? `bun run ${script}` : `pnpm ${script}`;
 }
 

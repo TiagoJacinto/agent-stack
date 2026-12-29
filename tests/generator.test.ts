@@ -1913,7 +1913,167 @@ describe("merging configs with nested template literals", () => {
   });
 });
 
+describe("mutation testing in an existing workflow", () => {
+  const workflowPath = ".github/workflows/ci.yml";
+  const steps = async (directory: string): Promise<readonly object[]> =>
+    parseWorkflow(await read(directory, workflowPath)).jobs.verify?.steps ?? [];
+
+  it.each(
+    (["pnpm", "bun"] as const).flatMap((packageManager) =>
+      (
+        [
+          [["vitest", "github-actions"], ["mutation-testing"]],
+          [["mutation-testing"], ["github-actions"]],
+          [["gitleaks", "dependency-audit"], ["mutation-testing"]],
+        ] as const
+      ).map(([first, second]) => ({ packageManager, first, second })),
+    ),
+  )("adds one $packageManager step for $first, then $second", async (scenario) => {
+    const { directory } = await generate(scenario.first, scenario.packageManager);
+    const selection = createFeatureSelection(scenario.second, scenario.packageManager);
+    const run = scenario.packageManager === "bun" ? "bun run mutation" : "pnpm mutation";
+
+    await mergeProject({ targetDirectory: directory, selection });
+
+    const names = (await steps(directory)).map((step) => JSON.stringify(step));
+    expect(names.filter((step) => step === JSON.stringify({ run }))).toHaveLength(1);
+    expect(names.indexOf(JSON.stringify({ run }))).toBeGreaterThan(
+      names.indexOf(JSON.stringify({ run: `${scenario.packageManager} check` })),
+    );
+    expect(await read(directory, workflowPath)).not.toMatch(/\n\s*\n\s+- /);
+    expect((await mergeProject({ targetDirectory: directory, selection })).files).toEqual([]);
+  });
+
+  it("uses the package manager of the project, not the default one", async () => {
+    const { directory } = await generate(["github-actions"], "bun");
+
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["mutation-testing"]),
+    });
+
+    expect(await steps(directory)).toContainEqual({ run: "bun run mutation" });
+  });
+
+  const edited = async (edit: (content: string) => string): Promise<string> => {
+    const { directory } = await generate(["github-actions"]);
+    const content = edit(await read(directory, workflowPath));
+    await writeFile(join(directory, workflowPath), content, "utf8");
+    return directory;
+  };
+  const mutation = createFeatureSelection(["mutation-testing"]);
+
+  it.each([
+    [
+      "a named step",
+      (yaml: string) => `${yaml}      - name: Mutation\n        run: pnpm run mutation\n`,
+    ],
+    ["a script of commands", (yaml: string) => `${yaml}      - run: |\n          pnpm mutation\n`],
+  ])("leaves a workflow with %s as it is", async (_name, edit) => {
+    const directory = await edited(edit);
+    const existing = await read(directory, workflowPath);
+
+    await mergeProject({ targetDirectory: directory, selection: mutation });
+
+    expect(await read(directory, workflowPath)).toBe(existing);
+  });
+
+  it("only adds its own step to an edited workflow", async () => {
+    const directory = await edited(
+      (yaml) =>
+        `${yaml.replace("checkout@v4", "checkout@v5").replace(/^ {6}/gm, "    ")}\n  # release\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n    - run: echo publish # pnpm mutation\n`,
+    );
+    const existing = await read(directory, workflowPath);
+
+    await mergeProject({ targetDirectory: directory, selection: mutation });
+
+    expect(await read(directory, workflowPath)).toBe(
+      existing.replace(
+        "    - run: pnpm check\n",
+        "    - run: pnpm check\n    - run: pnpm mutation\n",
+      ),
+    );
+  });
+
+  it.each([
+    ["no verify job", (yaml: string) => yaml.replace("verify:", "test:")],
+    [
+      "inline steps",
+      (yaml: string) => yaml.replace(/steps:\n[\s\S]*/, "steps: [{ run: pnpm check }]\n"),
+    ],
+    ["a reusable workflow", (yaml: string) => yaml.replace(/runs-on:[\s\S]*/, "uses: ./a.yml\n")],
+  ])("reports a workflow with %s and writes nothing", async (_name, edit) => {
+    const directory = await edited(edit);
+    const files = await readdir(directory);
+    const existing = await read(directory, workflowPath);
+
+    await expect(mergeProject({ targetDirectory: directory, selection: mutation })).rejects.toThrow(
+      ".github/workflows/ci.yml:jobs.verify.steps",
+    );
+
+    expect(await readdir(directory)).toEqual(files);
+    expect(await read(directory, workflowPath)).toBe(existing);
+  });
+
+  it("reports a workflow that is gone and writes nothing", async () => {
+    const { directory } = await generate(["github-actions"]);
+    await rm(join(directory, workflowPath));
+
+    await expect(mergeProject({ targetDirectory: directory, selection: mutation })).rejects.toThrow(
+      ".github/workflows/ci.yml",
+    );
+    expect(await readdir(directory)).not.toContain("stryker.config.mjs");
+  });
+});
+
 describe("merging package.json", () => {
+  const packageJson = (contents: object): string => `${JSON.stringify(contents, null, 2)}\n`;
+
+  it.each([
+    ["oxlint", "1.50.0", "devDependencies"],
+    ["oxlint", "~1.50.0", "dependencies"],
+    // Allows a new enough version, but a lockfile can hold an older one.
+    ["oxlint", "^1.50.0", "devDependencies"],
+    ["oxlint", "catalog:", "devDependencies"],
+    ["oxlint-tsgolint", "^0.11.0", "devDependencies"],
+  ])("reports %s %s in %s for strict linting", async (name, version, section) => {
+    await expectConflict(
+      "package.json",
+      packageJson({ name: "existing", [section]: { [name]: version } }),
+      ["strict-lint"],
+      `package.json.${section}.${name}: strict-lint needs`,
+    );
+  });
+
+  it.each(["^1.51.0", "1.100.0", ">=1.60 <2", "latest"])(
+    "keeps oxlint %s for strict linting",
+    async (oxlint) => {
+      const targetDirectory = await createTemporaryDirectory();
+      await writeFile(
+        join(targetDirectory, "package.json"),
+        packageJson({ devDependencies: { oxlint } }),
+        "utf8",
+      );
+
+      await mergeProject({ targetDirectory, selection: createFeatureSelection(["strict-lint"]) });
+
+      expect((await readPackage(targetDirectory)).devDependencies).toMatchObject({ oxlint });
+    },
+  );
+
+  it("does not ask for a newer Oxlint without strict linting", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(
+      join(targetDirectory, "package.json"),
+      packageJson({ devDependencies: { oxlint: "1.50.0" } }),
+      "utf8",
+    );
+
+    await mergeProject({ targetDirectory, selection: createFeatureSelection(["oxlint"]) });
+
+    expect((await readPackage(targetDirectory)).devDependencies["oxlint"]).toBe("1.50.0");
+  });
+
   it("does not add empty dependencies, which pnpm refuses to install", async () => {
     const { directory } = await generate(["oxlint"]);
 

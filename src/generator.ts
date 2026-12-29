@@ -1,9 +1,15 @@
 import { lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
-import type { FeatureSelection } from "./catalog.js";
-import { prepareNewFile, reconcileFile } from "./merge.js";
-import { projectFiles } from "./project-template.js";
+import type { FeatureSelection, PackageManager } from "./catalog.js";
+import {
+  addMutationStep,
+  parseJsonObject,
+  prepareNewFile,
+  reconcileFile,
+  type Reconciliation,
+} from "./merge.js";
+import { packageScriptCommand, projectFiles } from "./project-template.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -42,8 +48,24 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   await ensureTargetDirectoryExists(directory);
 
   const projectName = normalizePackageName(basename(directory));
-  const files = projectFiles(projectName, options.selection, { examples: false });
-  const changes = await planMerge(directory, files);
+  const { selection } = options;
+  const installed = await readInstalled(directory);
+  const files = projectFiles(projectName, selection, {
+    examples: false,
+    installed: installed.features,
+  });
+  // A workflow from an earlier command gains the new step, and nothing else.
+  const command = packageScriptCommand(installed.packageManager, "mutation");
+  const addsMutationStep =
+    selection.features.includes("mutation-testing") &&
+    !selection.features.includes("github-actions") &&
+    installed.features.includes("github-actions");
+  const changes = await planMerge(directory, {
+    ...reconcileFiles(files),
+    ...(addsMutationStep
+      ? { [ciWorkflow]: (existing: string | undefined) => addMutationStep(existing, command) }
+      : {}),
+  });
 
   if (changes.conflicts.length > 0) {
     throw new MergeConflictError(changes.conflicts);
@@ -66,23 +88,54 @@ async function writeFiles(
   }
 }
 
+const manifestPath = ".agent-stack/manifest.json";
+const ciWorkflow = ".github/workflows/ci.yml";
+
+/** What earlier commands recorded in the project's manifest. */
+async function readInstalled(directory: string): Promise<{
+  readonly features: readonly string[];
+  readonly packageManager: PackageManager;
+}> {
+  const path = resolve(directory, manifestPath);
+  await assertSafeDestination(directory, manifestPath, path);
+  const content = await readExistingFile(path);
+  const manifest = content === undefined ? {} : parseJsonObject(manifestPath, content);
+  const features = Array.isArray(manifest.features) ? manifest.features : [];
+  return {
+    features: features.filter((feature) => typeof feature === "string"),
+    packageManager: manifest.packageManager === "bun" ? "bun" : "pnpm",
+  };
+}
+
+/** Turns the text a file has now, if there is one, into the text it should have. */
+type Reconcile = (existingContent: string | undefined) => Reconciliation;
+
+function reconcileFiles(
+  files: Readonly<Record<string, string>>,
+): Readonly<Record<string, Reconcile>> {
+  return Object.fromEntries(
+    Object.entries(files).map(([path, generated]): [string, Reconcile] => [
+      path,
+      (existing) =>
+        existing === undefined
+          ? { content: prepareNewFile(path, generated), changed: true, conflicts: [] }
+          : reconcileFile(path, existing, generated),
+    ]),
+  );
+}
+
 async function planMerge(
   directory: string,
-  files: Readonly<Record<string, string>>,
+  reconciles: Readonly<Record<string, Reconcile>>,
 ): Promise<{ readonly files: Record<string, string>; readonly conflicts: readonly string[] }> {
   const planned: Record<string, string> = {};
   const conflicts: string[] = [];
 
-  for (const [relativePath, generatedContent] of Object.entries(files)) {
+  for (const [relativePath, reconcile] of Object.entries(reconciles)) {
     const destination = resolve(directory, relativePath);
     await assertSafeDestination(directory, relativePath, destination);
     const existingContent = await readExistingFile(destination);
-
-    if (existingContent === undefined) {
-      planned[relativePath] = prepareNewFile(relativePath, generatedContent);
-      continue;
-    }
-    const reconciliation = reconcileFile(relativePath, existingContent, generatedContent);
+    const reconciliation = reconcile(existingContent);
     conflicts.push(...reconciliation.conflicts);
     if (
       reconciliation.changed &&

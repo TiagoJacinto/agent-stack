@@ -1,4 +1,5 @@
 import type { Node, ObjectExpression } from "@babel/types";
+import { subset, validRange } from "semver";
 
 import {
   appendMembers,
@@ -79,7 +80,7 @@ export function reconcileFile(
     );
   }
   if (relativePath === ".github/workflows/ci.yml") {
-    return reconciled(mergeWorkflow(existingContent, generatedContent));
+    return mergeCiWorkflow(existingContent, generatedContent);
   }
 
   // Starters the user is expected to edit are theirs once they exist.
@@ -137,7 +138,7 @@ function mergeJsonFile(
   };
 }
 
-function parseJsonObject(relativePath: string, content: string): JsonObject {
+export function parseJsonObject(relativePath: string, content: string): JsonObject {
   try {
     const normalized = removeJsonTrailingCommas(stripJsonComments(content));
     const parsed: unknown = JSON.parse(normalized);
@@ -257,9 +258,35 @@ function mergeJsonValue(
   return existing;
 }
 
+/** The oldest versions that run the strict rules, found by running them. */
+const strictLintVersions = { oxlint: ">=1.51.0", "oxlint-tsgolint": ">=0.14.1" } as const;
+
+/** Existing versions that cannot run the strict rules, or that allow one that cannot. */
+function strictLintConflicts(existing: JsonObject): readonly string[] {
+  return ["dependencies", "devDependencies"].flatMap((section) => {
+    const packages = existing[section];
+    if (!isJsonObject(packages)) return [];
+    return Object.entries(strictLintVersions).flatMap(([name, needed]) => {
+      const version = packages[name];
+      if (version === undefined || version === "latest") return [];
+      const range = typeof version === "string" ? validRange(version) : null;
+      return range !== null && subset(range, needed)
+        ? []
+        : [
+            `package.json.${section}.${name}: strict-lint needs ${needed}, found ${String(version)}`,
+          ];
+    });
+  });
+}
+
 function mergePackageJson(existingContent: string, generatedContent: string): Reconciliation {
   const existing = parseJsonObject("package.json", existingContent);
   const generated = parseJsonObject("package.json", generatedContent);
+  const strictLint =
+    isJsonObject(generated.devDependencies) &&
+    generated.devDependencies["oxlint-tsgolint"] !== undefined;
+  const conflicts = strictLint ? strictLintConflicts(existing) : [];
+  if (conflicts.length > 0) return conflicting(existingContent, ...conflicts);
   const merged: JsonObject = { ...generated, ...existing };
 
   for (const key of ["scripts", "dependencies", "devDependencies"]) {
@@ -599,6 +626,71 @@ function normalizeInlineYamlMapLine(line: string): string[] {
     `${indentation}${key}:${comment}`,
     ...inlineYamlProperties(value).map((entry) => `${indentation}  ${entry}`),
   ];
+}
+
+const workflowPath = ".github/workflows/ci.yml";
+
+function mergeCiWorkflow(existingContent: string, generatedContent: string): Reconciliation {
+  const generatedLines = generatedContent.split("\n");
+  const mutationStep = generatedLines.find(runsMutation);
+  if (mutationStep === undefined) {
+    return reconciled(mergeWorkflow(existingContent, generatedContent));
+  }
+  const otherSteps = generatedLines.filter((line) => line !== mutationStep).join("\n");
+  return addMutationStep(
+    mergeWorkflow(existingContent, otherSteps),
+    mutationStep.replace(/^\s*- run: /, ""),
+  );
+}
+
+/** Adds a step that runs `command` to the job that runs the checks, unless one already does. */
+export function addMutationStep(
+  existingContent: string | undefined,
+  command: string,
+): Reconciliation {
+  if (existingContent === undefined) {
+    return conflicting(
+      "",
+      `${workflowPath}: missing, so "${command}" cannot be added. Restore it, or remove github-actions from .agent-stack/manifest.json`,
+    );
+  }
+  if (existingContent.split("\n").some(runsMutation)) return reconciled(existingContent);
+
+  const child = (
+    parent: YamlSection | undefined,
+    indentation: number,
+    name: string,
+  ): YamlSection | undefined => {
+    const found = yamlSections(parent?.block ?? "", indentation).find(
+      (section) => section.name === name,
+    );
+    return parent && found
+      ? { ...found, start: parent.start + found.start, end: parent.start + found.end }
+      : undefined;
+  };
+  const jobs = yamlSections(existingContent, 0).find(({ name }) => name === "jobs");
+  const steps = child(child(jobs, 2, "verify"), 4, "steps");
+  const stepLines = steps?.block.split("\n").slice(1) ?? [];
+  const indentation = stepLines
+    .map((line) => /^(\s*)- /.exec(line)?.[1])
+    .find((found) => found !== undefined);
+  if (steps === undefined || indentation === undefined) {
+    return conflicting(existingContent, `${workflowPath}:jobs.verify.steps: add "${command}"`);
+  }
+
+  // Blank lines and comments after the last step belong to what follows it.
+  const lastLine = stepLines.findLastIndex(
+    (line) => line.trim().length > 0 && !line.trimStart().startsWith("#"),
+  );
+  const added = `${indentation}- run: ${command}${existingContent.includes("\r\n") ? "\r" : ""}`;
+  const lines = existingContent.split("\n").toSpliced(steps.start + lastLine + 2, 0, added);
+  return reconciled(lines.join("\n"));
+}
+
+function runsMutation(line: string): boolean {
+  return /\b(?:(?:pnpm|bun|npm|yarn)(?:\s+run)?\s+mutation|stryker\s+run)(?![\w:-])/.test(
+    line.replace(/(?:^|\s)#.*/, ""),
+  );
 }
 
 function mergeWorkflow(existingContent: string, generatedContent: string): string {
