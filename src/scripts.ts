@@ -18,13 +18,12 @@ interface Invocation {
 }
 
 /**
- * Any other pattern may leave files out, and `!` always does. `src/**` reaches every folder both in
- * the shell and in ESLint. `src/*` does not when it is quoted: ESLint then reads only `src` itself.
+ * Only the project's folder or `src` itself, as any pattern may leave files out: the shell expands
+ * even `src/**` without the names that start with a dot. A `!` anywhere, escaped or not, may exclude.
  */
 const coversSource = (paths: readonly string[]): boolean =>
-  !paths.some((path) => path.startsWith("!")) &&
-  (paths.length === 0 ||
-    paths.some((path) => /^(?:\.\/?|(?:\.\/)?src(?:\/(?:\*\*)?)?)$/.test(path)));
+  !paths.some((path) => path.includes("!")) &&
+  (paths.length === 0 || paths.some((path) => /^(?:\.\/?|(?:\.\/)?src\/?)$/.test(path)));
 
 const invocations: Readonly<Record<CheckTool, Invocation>> = {
   oxfmt: {

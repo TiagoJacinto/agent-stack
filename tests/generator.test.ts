@@ -18,6 +18,8 @@ import {
   type OptionalFeatureId,
 } from "../src/catalog.js";
 import { generateProject, MergeConflictError, mergeProject } from "../src/generator.js";
+import { projectChecks, projectScripts } from "../src/project-template.js";
+import { missingChecks } from "../src/scripts.js";
 import {
   evaluateGeneratedModule,
   generatedConfigModules,
@@ -2331,7 +2333,15 @@ describe("scripts of an existing project", () => {
 
   it.each([
     ["oxlint", "oxlint src/", 0],
-    ["oxlint", "oxlint ./src/**", 0],
+    ["oxlint", "oxlint .", 0],
+    ["oxlint", "oxlint ./", 0],
+    ["oxlint", "oxlint src", 0],
+    ["oxlint", "oxlint ./src", 0],
+    ["oxlint", "oxlint ./src/ tests", 0],
+    // The shell leaves out names that start with a dot.
+    ["oxlint", "oxlint src/**", 1],
+    ["oxlint", "oxlint ./src/**", 1],
+    ["oxlint", "oxlint src/*", 1],
     ["oxlint", "oxlint src/**/*.ts", 1],
     ["oxlint", "oxlint src/*.ts", 1],
     ["oxlint", "oxlint src/*.js", 1],
@@ -2339,7 +2349,10 @@ describe("scripts of an existing project", () => {
     ["oxfmt", "oxfmt --check src", 0],
     ["oxfmt", "oxfmt --check src/*.ts", 1],
     ["oxfmt", "oxfmt --check src '!src/deep/**'", 1],
-    ["eslint", 'eslint "src/**"', 0],
+    ["oxfmt", "oxfmt --check src \\!src/deep/**", 1],
+    ["oxfmt", 'oxfmt --check src "\\!src/deep/**"', 1],
+    ["oxfmt", "oxfmt --check . ./!src/deep", 1],
+    ["eslint", 'eslint "src/**"', 1],
     ["eslint", "eslint src/**/*.js", 1],
     ["eslint", 'eslint "src/**/*.test.ts"', 1],
     // Quoted, ESLint expands it itself and checks no deeper folder.
@@ -2350,6 +2363,40 @@ describe("scripts of an existing project", () => {
       const { notices } = await mergeScripts({ check: `tsc --noEmit && ${run}` }, [feature]);
 
       expect(notices).toHaveLength(count);
+    },
+  );
+
+  it.each(["pnpm", "bun"] as const)(
+    "counts every script it generates for %s as running its checks",
+    (packageManager) => {
+      // The features that change a script or its paths, in every combination.
+      const selections = (
+        [
+          "oxfmt",
+          "oxlint",
+          "strict-lint",
+          "eslint",
+          "vitest",
+          "mutation-testing",
+          "vite-react",
+        ] as const
+      ).reduce<readonly (readonly OptionalFeatureId[])[]>(
+        (subsets, feature) => [...subsets, ...subsets.map((subset) => [...subset, feature])],
+        [[]],
+      );
+
+      const missing = selections.flatMap((features) =>
+        [true, false].flatMap((tests) => {
+          const selection = createFeatureSelection(features, packageManager);
+          return missingChecks(
+            projectScripts(selection, { tests }),
+            projectChecks(selection, { tests }),
+            (script) => script,
+          );
+        }),
+      );
+
+      expect(missing).toEqual([]);
     },
   );
 
