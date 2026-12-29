@@ -8,6 +8,13 @@ export default strict;
   "oxlint.strict.mjs": `import { defineConfig } from "oxlint";
 
 export default defineConfig({
+  overrides: [
+    {
+      // Third-party code that the \`anti-slop\` feature adds, not written for these rules.
+      files: ["tools/oxlint/anti-slop/**"],
+      rules: { "typescript/switch-exhaustiveness-check": "off" },
+    },
+  ],
   rules: {
     "typescript/await-thenable": "error",
     "typescript/no-explicit-any": "error",
@@ -21,13 +28,6 @@ export default defineConfig({
     "typescript/only-throw-error": "error",
     "typescript/switch-exhaustiveness-check": "error",
   },
-  overrides: [
-    {
-      // Third-party code that the \`anti-slop\` feature adds, not written for these rules.
-      files: ["tools/oxlint/anti-slop/**"],
-      rules: { "typescript/switch-exhaustiveness-check": "off" },
-    },
-  ],
 });
 `,
   "src/ids.ts": `declare const brand: unique symbol;

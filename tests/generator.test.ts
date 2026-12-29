@@ -2,18 +2,22 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import * as typescript from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   createFeatureSelection,
+  featureCatalog,
   highSelection,
   lowSelection,
   maximumSelection,
   mediumSelection,
   minimumSelection,
   shippingGates,
+  type FeatureSelection,
+  type OptionalFeatureId,
 } from "../src/catalog.js";
-import { generateProject, mergeProject } from "../src/generator.js";
+import { generateProject, MergeConflictError, mergeProject } from "../src/generator.js";
 import {
   evaluateGeneratedModule,
   generatedConfigModules,
@@ -1064,8 +1068,9 @@ describe("stricter checks", () => {
       "  extends: [core, antislop, strict],\n  ignorePatterns: core.ignorePatterns,\n  options: { typeAware: true },",
     );
     const vendoredConfig = await read(vendored.directory, "oxlint.config.ts");
-    expect(vendoredConfig).toContain("  extends: [strict],\n  options: { typeAware: true },");
-    expect(vendoredConfig).toContain('name: "anti-slop",');
+    expect(vendoredConfig).toContain(
+      '  extends: [strict],\n  jsPlugins: [\n    {\n      name: "anti-slop",\n      specifier: "./tools/oxlint/anti-slop/index.ts",\n    },\n  ],\n  options: { typeAware: true },\n',
+    );
   });
 
   it("adds the poll starter and fast-check for state-machine testing", async () => {
@@ -1652,7 +1657,7 @@ describe("merging into every way a config can be written", () => {
   it("reports a config whose brackets it cannot match", async () => {
     await expectConflict(
       "oxlint.config.ts",
-      oxlint('{ settings: { a: /* c */ /[}"]/ } }'),
+      oxlint("{ settings: { a: [} ] }"),
       ["strict-lint"],
       "oxlint.config.ts",
     );
@@ -1703,6 +1708,777 @@ describe("merging into every way a config can be written", () => {
       ["mutation-testing"],
       "stryker.config.mjs.thresholds.break",
     );
+  });
+});
+
+/** The keys of every object literal in a module, in source order. */
+function objectKeys(content: string): readonly (readonly string[])[] {
+  const collect = (node: typescript.Node): readonly (readonly string[])[] => {
+    const children: typescript.Node[] = [];
+    typescript.forEachChild(node, (child) => {
+      children.push(child);
+    });
+    const own = typescript.isObjectLiteralExpression(node)
+      ? [
+          node.properties.flatMap(({ name }) =>
+            name !== undefined &&
+            (typescript.isIdentifier(name) || typescript.isStringLiteral(name))
+              ? [name.text]
+              : [],
+          ),
+        ]
+      : [];
+    return [...own, ...children.flatMap(collect)];
+  };
+  return collect(
+    typescript.createSourceFile("config.ts", content, typescript.ScriptTarget.Latest, true),
+  );
+}
+
+function expectSortedKeys(content: string): void {
+  const keys = objectKeys(content);
+  expect(keys.length).toBeGreaterThan(0);
+  expect(keys).toEqual(keys.map((names) => [...names].sort()));
+}
+
+describe("configs that Ultracite's sort-keys rule accepts", () => {
+  const configs = async (directory: string): Promise<readonly string[]> => {
+    const paths = (await readdir(directory)).filter((path) =>
+      /^(?:oxlint\.config\.ts|oxlint\.strict\.mjs|stryker\.config\.mjs)$/.test(path),
+    );
+    return Promise.all(paths.map((path) => read(directory, path)));
+  };
+
+  it.each([
+    [["strict-lint", "ultracite"]],
+    [["strict-lint", "anti-slop"]],
+    [["strict-lint", "anti-slop", "ultracite", "mutation-testing"]],
+  ] as const)("generates sorted keys for %j", async (features) => {
+    const { directory } = await generate(features);
+
+    (await configs(directory)).forEach(expectSortedKeys);
+  });
+
+  it.each([
+    [["strict-lint"], ["ultracite"]],
+    [["ultracite"], ["strict-lint"]],
+    [["oxlint"], ["strict-lint", "ultracite"]],
+    [["strict-lint", "anti-slop"], ["ultracite"]],
+    [["anti-slop"], ["ultracite", "strict-lint"]],
+    [
+      ["ultracite", "anti-slop"],
+      ["strict-lint", "mutation-testing"],
+    ],
+  ] as const)("keeps keys sorted when %j is merged with %j", async (first, second) => {
+    const { directory } = await generate(first);
+    const selection = createFeatureSelection(second);
+
+    await mergeProject({ targetDirectory: directory, selection });
+
+    (await configs(directory)).forEach(expectSortedKeys);
+    expect((await mergeProject({ targetDirectory: directory, selection })).files).toEqual([]);
+  });
+
+  it("keeps the strict rules last when another preset is added after them", async () => {
+    const { directory } = await generate(["strict-lint"]);
+
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["ultracite", "anti-slop"]),
+    });
+
+    expect(await read(directory, "oxlint.config.ts")).toContain(
+      "extends: [core, antislop, strict],",
+    );
+  });
+
+  it("puts a new key in its place without moving the comments around it", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(
+      join(targetDirectory, "oxlint.config.ts"),
+      'import { defineConfig } from "oxlint";\n\nexport default defineConfig({\n  // presets\n  extends: [], /* none */ // yet\n  // our rules\n  rules: {},\n});\n',
+      "utf8",
+    );
+
+    await mergeProject({ targetDirectory, selection: createFeatureSelection(["strict-lint"]) });
+
+    expect(await read(targetDirectory, "oxlint.config.ts")).toContain(
+      "  // presets\n  extends: [strict], /* none */ // yet\n  options: { typeAware: true },\n  // our rules\n  rules: {},\n",
+    );
+  });
+
+  it("lints its own config files when ESLint limits what Oxlint reads", async () => {
+    const { directory } = await generate(["strict-lint", "eslint"]);
+
+    expect((await readPackage(directory)).scripts.lint).toContain(
+      "oxlint src oxlint.config.ts oxlint.strict.mjs oxlint.strict.d.mts",
+    );
+  });
+});
+
+describe("merging configs with nested template literals", () => {
+  const vitest = (body: string): string =>
+    `import { defineConfig } from "vitest/config";\n\nconst sha = "abc";\n\nexport default defineConfig(${body});\n`;
+  const include = ["src/**/*.test.ts", "tests/**/*.test.ts"];
+
+  it.each([
+    {
+      name: "a define before the test object",
+      path: "vitest.config.ts",
+      features: ["vitest"],
+      existing: vitest(
+        '{\n  define: { __VERSION__: `"1.0.0${sha ? `+${sha}` : ""}"` },\n  test: {\n    globals: true,\n    include: ["src/**/*.test.ts"],\n  },\n}',
+      ),
+      expected: { define: { __VERSION__: '"1.0.0+abc"' }, test: { globals: true, include } },
+    },
+    {
+      name: "a test name",
+      path: "vitest.config.ts",
+      features: ["vitest"],
+      existing: vitest('{ test: { name: `unit${sha ? `-${sha}` : ""}`, globals: true } }'),
+      expected: {
+        test: { name: "unit-abc", globals: true, include: ["tests/**/*.test.ts"] },
+      },
+    },
+    {
+      name: "a function inside a template",
+      path: "vitest.config.ts",
+      features: ["vitest"],
+      existing: vitest('{ define: { x: `[${[sha].map((k) => `"${k}"`).join(",")}]` } }'),
+      expected: { define: { x: '["abc"]' }, test: { include: ["tests/**/*.test.ts"] } },
+    },
+    {
+      name: "Oxlint ignore patterns",
+      path: "oxlint.config.ts",
+      features: ["strict-lint"],
+      existing:
+        'import { defineConfig } from "oxlint";\nconst pkg = "a";\nexport default defineConfig({ ignorePatterns: [`packages/${pkg ? `${pkg}/` : ""}dist/**`] });\n',
+      expected: { extends: [{ id: "strict" }], ignorePatterns: ["packages/a/dist/**"] },
+    },
+    {
+      name: "a Stryker reporter before mutate",
+      path: "stryker.config.mjs",
+      features: ["mutation-testing"],
+      existing:
+        'const pkg = "a";\nexport default {\n  htmlReporter: { fileName: `reports/${pkg ? `${pkg}/` : ""}index.html` },\n  mutate: ["lib/**"],\n};\n',
+      expected: {
+        htmlReporter: { fileName: "reports/a/index.html" },
+        mutate: ["lib/**", "src/**/*.ts"],
+        thresholds: { break: 60, high: 80, low: 60 },
+      },
+    },
+    {
+      name: "a Stryker mutate entry",
+      path: "stryker.config.mjs",
+      features: ["mutation-testing"],
+      existing:
+        'const pkg = "a";\nexport default { mutate: [`packages/${pkg ? `${pkg}/` : ""}src/**/*.ts`] };\n',
+      expected: {
+        mutate: ["packages/a/src/**/*.ts", "src/**/*.ts"],
+        thresholds: { break: 60, high: 80, low: 60 },
+      },
+    },
+    {
+      name: "a bracket in a regex after a comment",
+      path: "oxlint.config.ts",
+      features: ["strict-lint"],
+      existing:
+        'import { defineConfig } from "oxlint";\nexport default defineConfig({ settings: { a: /* c */ /[}"]/ } });\n',
+      expected: { extends: [{ id: "strict" }], options: { typeAware: true } },
+    },
+  ] as const)("merges $name", async ({ path, features, existing, expected }) => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(join(targetDirectory, path), existing, "utf8");
+    const selection = createFeatureSelection(features);
+
+    await mergeProject({ targetDirectory, selection });
+
+    const merged = await read(targetDirectory, path);
+    expect(
+      evaluateGeneratedModule(merged, {
+        ...generatedConfigModules,
+        "./oxlint.strict.mjs": { default: { id: "strict" } },
+      }),
+    ).toMatchObject(expected);
+    expect((await mergeProject({ targetDirectory, selection })).files).toEqual([]);
+  });
+
+  it.each([
+    ["an export that chooses between configs", "sha ? defineConfig({}) : defineConfig({})"],
+    ["a shorthand test", "defineConfig({ test })"],
+  ])("reports %s and writes nothing", async (_name, exported) => {
+    await expectConflict(
+      "vitest.config.ts",
+      `import { defineConfig } from "vitest/config";\nconst sha = 1;\nconst test = {};\nexport default ${exported};\n`,
+      ["vitest"],
+      "vitest.config.ts:test",
+    );
+  });
+});
+
+describe("mutation testing in an existing workflow", () => {
+  const workflowPath = ".github/workflows/ci.yml";
+  const steps = async (directory: string): Promise<readonly object[]> =>
+    parseWorkflow(await read(directory, workflowPath)).jobs.verify?.steps ?? [];
+
+  it.each(
+    (["pnpm", "bun"] as const).flatMap((packageManager) =>
+      (
+        [
+          [["vitest", "github-actions"], ["mutation-testing"]],
+          [["mutation-testing"], ["github-actions"]],
+          [["gitleaks", "dependency-audit"], ["mutation-testing"]],
+        ] as const
+      ).map(([first, second]) => ({ packageManager, first, second })),
+    ),
+  )("adds one $packageManager step for $first, then $second", async (scenario) => {
+    const { directory } = await generate(scenario.first, scenario.packageManager);
+    const selection = createFeatureSelection(scenario.second, scenario.packageManager);
+    const run = scenario.packageManager === "bun" ? "bun run mutation" : "pnpm mutation";
+
+    await mergeProject({ targetDirectory: directory, selection });
+
+    const names = (await steps(directory)).map((step) => JSON.stringify(step));
+    expect(names.filter((step) => step === JSON.stringify({ run }))).toHaveLength(1);
+    expect(names.indexOf(JSON.stringify({ run }))).toBeGreaterThan(
+      names.indexOf(JSON.stringify({ run: `${scenario.packageManager} check` })),
+    );
+    expect(await read(directory, workflowPath)).not.toMatch(/\n\s*\n\s+- /);
+    expect((await mergeProject({ targetDirectory: directory, selection })).files).toEqual([]);
+  });
+
+  it("uses the package manager of the project, not the default one", async () => {
+    const { directory } = await generate(["github-actions"], "bun");
+
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["mutation-testing"]),
+    });
+
+    expect(await steps(directory)).toContainEqual({ run: "bun run mutation" });
+  });
+
+  const edited = async (edit: (content: string) => string): Promise<string> => {
+    const { directory } = await generate(["github-actions"]);
+    const content = edit(await read(directory, workflowPath));
+    await writeFile(join(directory, workflowPath), content, "utf8");
+    return directory;
+  };
+  const mutation = createFeatureSelection(["mutation-testing"]);
+
+  it.each([
+    [
+      "a named step",
+      (yaml: string) => `${yaml}      - name: Mutation\n        run: pnpm run mutation\n`,
+    ],
+    ["a script of commands", (yaml: string) => `${yaml}      - run: |\n          pnpm mutation\n`],
+  ])("leaves a workflow with %s as it is", async (_name, edit) => {
+    const directory = await edited(edit);
+    const existing = await read(directory, workflowPath);
+
+    await mergeProject({ targetDirectory: directory, selection: mutation });
+
+    expect(await read(directory, workflowPath)).toBe(existing);
+  });
+
+  it("only adds its own step to an edited workflow", async () => {
+    const directory = await edited(
+      (yaml) =>
+        `${yaml.replace("checkout@v4", "checkout@v5").replace(/^ {6}/gm, "    ")}\n  # release\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n    - run: echo publish # pnpm mutation\n`,
+    );
+    const existing = await read(directory, workflowPath);
+
+    await mergeProject({ targetDirectory: directory, selection: mutation });
+
+    expect(await read(directory, workflowPath)).toBe(
+      existing.replace(
+        "    - run: pnpm check\n",
+        "    - run: pnpm check\n    - run: pnpm mutation\n",
+      ),
+    );
+  });
+
+  it.each([
+    "- name: pnpm mutation later\n        run: echo no",
+    "- run: echo no\n        name: stryker run",
+  ])("adds the step when only a step name mentions the command: %j", async (step) => {
+    const directory = await edited((yaml) => `${yaml}      ${step}\n`);
+
+    await mergeProject({ targetDirectory: directory, selection: mutation });
+
+    expect(await steps(directory)).toContainEqual({ run: "pnpm mutation" });
+  });
+
+  it.each([
+    ["no verify job", (yaml: string) => yaml.replace("verify:", "test:")],
+    [
+      "inline steps",
+      (yaml: string) => yaml.replace(/steps:\n[\s\S]*/, "steps: [{ run: pnpm check }]\n"),
+    ],
+    ["a reusable workflow", (yaml: string) => yaml.replace(/runs-on:[\s\S]*/, "uses: ./a.yml\n")],
+  ])("reports a workflow with %s and writes nothing", async (_name, edit) => {
+    const directory = await edited(edit);
+    const files = await readdir(directory);
+    const existing = await read(directory, workflowPath);
+
+    await expect(mergeProject({ targetDirectory: directory, selection: mutation })).rejects.toThrow(
+      ".github/workflows/ci.yml:jobs.verify.steps",
+    );
+
+    expect(await readdir(directory)).toEqual(files);
+    expect(await read(directory, workflowPath)).toBe(existing);
+  });
+
+  it("reports a workflow that is gone and writes nothing", async () => {
+    const { directory } = await generate(["github-actions"]);
+    await rm(join(directory, workflowPath));
+
+    await expect(mergeProject({ targetDirectory: directory, selection: mutation })).rejects.toThrow(
+      ".github/workflows/ci.yml",
+    );
+    expect(await readdir(directory)).not.toContain("stryker.config.mjs");
+  });
+});
+
+describe("merging package.json", () => {
+  const packageJson = (contents: object): string => `${JSON.stringify(contents, null, 2)}\n`;
+
+  it.each([
+    ["oxlint", "1.50.0", "devDependencies"],
+    ["oxlint", "~1.50.0", "dependencies"],
+    // Allows a new enough version, but a lockfile can hold an older one.
+    ["oxlint", "^1.50.0", "devDependencies"],
+    ["oxlint", "catalog:", "devDependencies"],
+    ["oxlint-tsgolint", "^0.11.0", "devDependencies"],
+  ])("reports %s %s in %s for strict linting", async (name, version, section) => {
+    await expectConflict(
+      "package.json",
+      packageJson({ name: "existing", [section]: { [name]: version } }),
+      ["strict-lint"],
+      `package.json.${section}.${name}: strict-lint needs`,
+    );
+  });
+
+  it.each(["^1.51.0", "1.100.0", ">=1.60 <2", "latest"])(
+    "keeps oxlint %s for strict linting",
+    async (oxlint) => {
+      const targetDirectory = await createTemporaryDirectory();
+      await writeFile(
+        join(targetDirectory, "package.json"),
+        packageJson({ devDependencies: { oxlint } }),
+        "utf8",
+      );
+
+      await mergeProject({ targetDirectory, selection: createFeatureSelection(["strict-lint"]) });
+
+      expect((await readPackage(targetDirectory)).devDependencies).toMatchObject({ oxlint });
+    },
+  );
+
+  it("does not ask for a newer Oxlint without strict linting", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(
+      join(targetDirectory, "package.json"),
+      packageJson({ devDependencies: { oxlint: "1.50.0" } }),
+      "utf8",
+    );
+
+    await mergeProject({ targetDirectory, selection: createFeatureSelection(["oxlint"]) });
+
+    expect((await readPackage(targetDirectory)).devDependencies["oxlint"]).toBe("1.50.0");
+  });
+
+  it("does not add empty dependencies, which pnpm refuses to install", async () => {
+    const { directory } = await generate(["oxlint"]);
+
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["ultracite"]),
+    });
+
+    expect(await readPackage(directory)).not.toHaveProperty("dependencies");
+  });
+});
+
+describe("scripts of an existing project", () => {
+  const writePackage = (directory: string, contents: object): Promise<void> =>
+    writeFile(join(directory, "package.json"), `${JSON.stringify(contents, null, 2)}\n`, "utf8");
+  const mergeScripts = async (
+    scripts: Record<string, string>,
+    features: readonly OptionalFeatureId[],
+  ): Promise<{ readonly scripts: Record<string, string>; readonly notices: readonly string[] }> => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writePackage(targetDirectory, { name: "existing", scripts });
+    const selection = createFeatureSelection(features);
+
+    const { notices } = await mergeProject({ targetDirectory, selection });
+    const merged = await readPackage(targetDirectory);
+    const repeated = await mergeProject({ targetDirectory, selection });
+
+    expect(merged.scripts).toMatchObject(scripts);
+    expect(repeated.files).toEqual([]);
+    expect(repeated.notices).toEqual(notices);
+    return { scripts: merged.scripts, notices };
+  };
+
+  it.each(["pnpm", "bun"] as const)(
+    "replaces the scripts it generated with those of every %s feature",
+    async (packageManager) => {
+      const all = ["vitest", "eslint", "strict-lint", "oxfmt", "mutation-testing"] as const;
+      const { directory } = await generate(["vitest"], packageManager);
+
+      for (const feature of all) {
+        // The recorded package manager counts, not the default one.
+        const selection = createFeatureSelection([feature]);
+        const { notices } = await mergeProject({ targetDirectory: directory, selection });
+        expect(notices).toEqual([]);
+        expect((await mergeProject({ targetDirectory: directory, selection })).files).toEqual([]);
+      }
+
+      const whole = await generate(all, packageManager);
+      expect((await readPackage(directory)).scripts).toEqual(
+        (await readPackage(whole.directory)).scripts,
+      );
+    },
+  );
+
+  it("does not lint a tests folder that a merge leaves out", async () => {
+    const { directory } = await generate(["eslint"]);
+    const vitest = { targetDirectory: directory, selection: createFeatureSelection(["vitest"]) };
+
+    await mergeProject(vitest);
+    const { scripts } = await readPackage(directory);
+    expect(scripts["lint"]).toBe("eslint --no-error-on-unmatched-pattern src tests");
+
+    await mkdir(join(directory, "tests"));
+    expect((await mergeProject(vitest)).files).toEqual([]);
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["oxlint"]),
+    });
+    expect((await readPackage(directory)).scripts["lint"]).toBe(
+      "oxlint src tests && eslint src tests",
+    );
+  });
+
+  it("keeps an edited script and names what it does not run", async () => {
+    const { directory } = await generate(["vitest"]);
+    const contents = await readPackage(directory);
+    const check = `${contents.scripts["check"]} && echo done`;
+    await writePackage(directory, { ...contents, scripts: { ...contents.scripts, check } });
+
+    const { notices } = await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["strict-lint"]),
+    });
+
+    expect((await readPackage(directory)).scripts).toMatchObject({ check, lint: "oxlint ." });
+    expect(notices).toEqual([
+      'package.json: the kept script "check" does not run Oxlint. Add "pnpm lint" to it.',
+    ]);
+  });
+
+  it("does not take over a script without a manifest that says who wrote it", async () => {
+    const { scripts, notices } = await mergeScripts({ check: "pnpm typecheck" }, ["oxfmt"]);
+
+    expect(scripts["check"]).toBe("pnpm typecheck");
+    expect(notices).toEqual([
+      'package.json: the kept script "check" does not run Oxfmt. Add "pnpm format:check" to it.',
+    ]);
+  });
+
+  it("names the script that lacks the linter, not the generated one that calls it", async () => {
+    const { scripts, notices } = await mergeScripts({ test: "jest", lint: "eslint ." }, [
+      "strict-lint",
+    ]);
+
+    expect(scripts["check"]).toBe("pnpm lint && pnpm typecheck");
+    expect(notices).toEqual([
+      'package.json: the kept script "lint" does not run Oxlint. Add "oxlint ." to it.',
+    ]);
+  });
+
+  it("asks for the tool itself when neither check nor lint runs it", async () => {
+    const { notices } = await mergeScripts({ check: "tsc --noEmit", lint: "eslint ." }, ["oxlint"]);
+
+    expect(notices).toEqual([
+      'package.json: the kept script "check" does not run Oxlint. Add "oxlint ." to it.',
+    ]);
+  });
+
+  it("names a kept mutation script that does not run Stryker", async () => {
+    const { notices } = await mergeScripts({ mutation: "echo later" }, ["mutation-testing"]);
+
+    expect(notices).toEqual([
+      'package.json: the kept script "mutation" does not run Stryker. Add "stryker run" to it.',
+    ]);
+  });
+
+  it.each([
+    "oxlint .",
+    "oxlint",
+    "oxlint --deny-warnings src tests",
+    "NODE_ENV=test oxlint --max-warnings 0 .",
+    "cross-env CI=1 npx --no-install oxlint .",
+    "pnpm exec oxlint .",
+    "bunx oxlint .",
+    "node_modules/.bin/oxlint './src'",
+    "echo 'a && b' && oxlint . --format=github",
+    "echo start; oxlint .",
+    "pnpm run quality",
+    "bun run quality",
+    "npm run quality -- --quiet",
+    "yarn quality",
+  ])("sees that %j runs Oxlint", async (lint) => {
+    const { notices } = await mergeScripts(
+      { check: "pnpm all && pnpm typecheck", all: lint, quality: "pnpm deep", deep: "oxlint ." },
+      ["oxlint"],
+    );
+
+    expect(notices).toEqual([]);
+  });
+
+  it.each([
+    "echo oxlint .",
+    "echo ok # && oxlint .",
+    "echo 'x && oxlint .'",
+    "oxlint . || true",
+    "oxlint . | tee log",
+    "oxlint . ; echo done",
+    "oxlint . & pnpm typecheck",
+    "(oxlint .)",
+    "echo $(oxlint .)",
+    "cd packages/a && oxlint .",
+    "exit 0 && oxlint .",
+    "oxlint packages/a",
+    "oxlint -c other.json .",
+    "oxlint --config=other.json",
+    "oxlint --version",
+    "pnpm --filter other quality",
+    "pnpm all",
+    "pnpm missing",
+    "npm quality",
+    "run-s quality",
+    "",
+  ])("reports %j, which may not run Oxlint", async (lint) => {
+    const { notices } = await mergeScripts(
+      { check: "pnpm all && pnpm typecheck", all: lint, quality: "oxlint ." },
+      ["oxlint"],
+    );
+
+    expect(notices).toEqual([
+      'package.json: the kept script "check" does not run Oxlint. Add "pnpm lint" to it.',
+    ]);
+  });
+
+  it.each([
+    ["oxfmt", "oxfmt --check .", "oxfmt ."],
+    ["eslint", "eslint --max-warnings 0 .", "eslint --config other.mjs ."],
+    ["strict-types", "tsc -p tsconfig.json", "tsc -p tsconfig.build.json"],
+    ["vitest", "vitest --coverage", "vitest run tests/unit"],
+    ["vitest", "bun run test", "bun test"],
+  ] as const)("tells for %s that %j runs it and %j may not", async (feature, runs, other) => {
+    const rest = "tsc --noEmit";
+    const covered = await mergeScripts({ check: `${rest} && ${runs}` }, [feature]);
+    const uncovered = await mergeScripts(
+      { check: feature === "strict-types" ? other : `${rest} && ${other}` },
+      [feature],
+    );
+
+    expect(covered.notices).toEqual([]);
+    expect(uncovered.notices).toHaveLength(1);
+  });
+
+  it.each([
+    ["stryker run --concurrency 2 stryker.config.mjs", 0],
+    ["stryker run other.config.json", 1],
+    ["stryker run --mutate src/a.ts", 1],
+  ])("tells whether %j uses the merged Stryker config", async (mutation, count) => {
+    const { notices } = await mergeScripts({ mutation }, ["mutation-testing"]);
+
+    expect(notices).toHaveLength(count);
+  });
+});
+
+describe("every ordered pair of features", () => {
+  /** What proves that a feature's check runs: a command of `check`, or a line of the workflow. */
+  const proofs: Readonly<Record<OptionalFeatureId, { tool: string; command: RegExp } | null>> = {
+    oxfmt: { tool: "Oxfmt", command: /^oxfmt --check / },
+    oxlint: { tool: "Oxlint", command: /^oxlint / },
+    "anti-slop": { tool: "Oxlint", command: /^oxlint / },
+    "anti-slop-effect": { tool: "Oxlint", command: /^oxlint / },
+    "strict-lint": { tool: "Oxlint", command: /^oxlint / },
+    eslint: { tool: "ESLint", command: /^eslint / },
+    ultracite: { tool: "Oxlint", command: /^oxlint / },
+    "strict-types": { tool: "TypeScript", command: /^tsc --noEmit$/ },
+    "typed-errors": { tool: "TypeScript", command: /^tsc --noEmit$/ },
+    vitest: { tool: "Vitest", command: /^vitest run/ },
+    "property-testing": { tool: "Vitest", command: /^vitest run/ },
+    "state-machine-testing": { tool: "Vitest", command: /^vitest run/ },
+    "mutation-testing": { tool: "Stryker", command: /^stryker run$/ },
+    "agent-context": null,
+    "github-actions": { tool: "GitHub Actions", command: /^- run: (?:pnpm|bun) check$/ },
+    gitleaks: { tool: "Gitleaks", command: /^- uses: gitleaks\/gitleaks-action/ },
+    "dependency-audit": { tool: "audit", command: /^- run: (?:pnpm|bun) audit / },
+    "vite-react": { tool: "Vite", command: /^vite build$/ },
+    "react-compiler-babel": { tool: "Vite", command: /^vite build$/ },
+    "react-compiler-oxc": { tool: "Vite", command: /^vite build$/ },
+  };
+  const features = featureCatalog.map(({ id }) => id);
+  // Like the command line, which gives Ultracite a linter.
+  const select = (feature: OptionalFeatureId, packageManager: "pnpm" | "bun") =>
+    createFeatureSelection(
+      feature === "ultracite" ? ["ultracite", "oxlint"] : [feature],
+      packageManager,
+    );
+  /** The commands that a generated script comes down to. */
+  const commands = (scripts: Record<string, string>, name: string): readonly string[] =>
+    (scripts[name] ?? "").split(" && ").flatMap((command) => {
+      const called = /^(?:pnpm|bun run) (\S+)$/.exec(command)?.[1];
+      return called === undefined ? [command] : commands(scripts, called);
+    });
+  const reached = async (directory: string): Promise<readonly string[]> => {
+    const { scripts } = await readPackage(directory);
+    const workflow = await read(directory, ".github/workflows/ci.yml").catch(() => "");
+    // Mutation testing has a script of its own on purpose.
+    return [
+      ...commands(scripts, "check"),
+      ...commands(scripts, "mutation"),
+      ...workflow.split("\n").map((line) => line.trim()),
+    ];
+  };
+
+  it.each(
+    (["pnpm", "bun"] as const).flatMap((packageManager) =>
+      features.flatMap((first) =>
+        [false, true].map((edited) => ({
+          packageManager,
+          first,
+          scripts: edited ? "edited" : "generated",
+        })),
+      ),
+    ),
+  )(
+    "runs or names each check merged after $first with $packageManager and $scripts scripts",
+    async ({ packageManager, first, scripts }) => {
+      const outcomes = await Promise.all(
+        features
+          .filter((second) => second !== first)
+          .map(async (second) => {
+            const { directory } = await generateProject({
+              targetDirectory: join(await createTemporaryDirectory(), "project"),
+              selection: select(first, packageManager),
+            });
+            const before = await readPackage(directory);
+            if (scripts === "edited") {
+              const edited = Object.fromEntries(
+                Object.entries(before.scripts).map(([name]) => [name, "echo mine"]),
+              );
+              await writeFile(
+                join(directory, "package.json"),
+                JSON.stringify({ ...before, scripts: edited }),
+                "utf8",
+              );
+            }
+            const proof = proofs[second];
+            const merge = (selection: FeatureSelection) =>
+              mergeProject({ targetDirectory: directory, selection });
+            const wanted = select(second, packageManager);
+            // A project cannot change its module system or its Vite config. That is reported, and
+            // naming the Vite feature again is the way to add another feature.
+            const conflicts = await merge(wanted).then(
+              () => [],
+              (error: unknown) => {
+                if (error instanceof MergeConflictError) return error.conflicts;
+                throw error;
+              },
+            );
+            if (conflicts.length > 0) {
+              expect(conflicts.join()).toMatch(
+                /^(?:tsconfig\.json\.compilerOptions\.module,tsconfig\.json\.compilerOptions\.moduleResolution|vite\.config\.ts)$/,
+              );
+              expect([proofs[first]?.tool, proof?.tool]).toContain("Vite");
+              if (proof?.tool === "Vite") return [];
+            }
+            // Repeating the merge gives the same lines.
+            const { notices } = await merge(
+              conflicts.length === 0
+                ? wanted
+                : createFeatureSelection([first, ...wanted.requested], packageManager),
+            );
+            const runs =
+              proof === null || (await reached(directory)).some((line) => proof.command.test(line));
+            const named =
+              proof !== null && notices.some((notice) => notice.includes(` ${proof.tool}.`));
+            // Exactly one of the two, and generated scripts never need the user.
+            return runs !== named && (scripts === "edited" || notices.length === 0)
+              ? []
+              : [{ second, runs, notices }];
+          }),
+      );
+
+      expect(outcomes.flat()).toEqual([]);
+    },
+  );
+});
+
+describe("Stryker configs that hide the merged one", () => {
+  it.each([
+    "stryker.conf.json",
+    "stryker.conf.js",
+    "stryker.conf.mjs",
+    "stryker.conf.cjs",
+    "stryker.config.json",
+    "stryker.config.js",
+  ])("reports %s and writes nothing", async (path) => {
+    await expectConflict(
+      path,
+      "{}\n",
+      ["mutation-testing"],
+      `${path}: Stryker reads it instead of`,
+    );
+  });
+
+  it.each(["stryker.config.cjs", ".stryker.conf.json"])(
+    "merges beside %s, which Stryker looks for later",
+    async (path) => {
+      const targetDirectory = await createTemporaryDirectory();
+      await writeFile(join(targetDirectory, path), "{}\n", "utf8");
+
+      const { files } = await mergeProject({
+        targetDirectory,
+        selection: createFeatureSelection(["mutation-testing"]),
+      });
+
+      expect(files).toContain("stryker.config.mjs");
+    },
+  );
+
+  it("does not matter to a merge without mutation testing", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(join(targetDirectory, "stryker.conf.json"), "{}\n", "utf8");
+
+    await expect(
+      mergeProject({ targetDirectory, selection: createFeatureSelection(["vitest"]) }),
+    ).resolves.toBeDefined();
+  });
+});
+
+describe("old import syntax", () => {
+  it("merges a config with an assert clause", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    const statement = 'import pkg from "./package.json" assert { type: "json" };';
+    await writeFile(
+      join(targetDirectory, "vitest.config.ts"),
+      `import { defineConfig } from "vitest/config";\n${statement}\nexport default defineConfig({ test: { name: pkg.name } });\n`,
+      "utf8",
+    );
+
+    await mergeProject({ targetDirectory, selection: createFeatureSelection(["vitest"]) });
+
+    const merged = await read(targetDirectory, "vitest.config.ts");
+    expect(merged).toContain(statement);
+    expect(merged).toContain('include: ["tests/**/*.test.ts"]');
   });
 });
 

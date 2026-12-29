@@ -132,6 +132,7 @@ async function main(): Promise<void> {
     }
     stdout.write(
       `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} (${result.files.length} files).\n` +
+        result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("") +
         `Next: cd ${targetDirectory} && ${selection.packageManager} install && ${selection.packageManager} check\n`,
     );
   } finally {

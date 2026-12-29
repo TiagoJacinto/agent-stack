@@ -1,9 +1,28 @@
 import { lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
-import type { FeatureSelection } from "./catalog.js";
-import { parseJsonObject, prepareNewFile, reconcileFile, replaceSection } from "./merge.js";
-import { projectFiles } from "./project-template.js";
+import {
+  coreFeatures,
+  featureCatalog,
+  type FeatureId,
+  type FeatureSelection,
+  type PackageManager,
+} from "./catalog.js";
+import {
+  addMutationStep,
+  mergePackageJson,
+  parseJsonObject,
+  prepareNewFile,
+  reconcileFile,
+  replaceSection,
+  type Reconciliation,
+} from "./merge.js";
+import {
+  packageScriptCommand,
+  projectChecks,
+  projectFiles,
+  projectScripts,
+} from "./project-template.js";
 import {
   agentInstructionsSection,
   mergeRatingRecords,
@@ -11,6 +30,7 @@ import {
   readRatingRecord,
   type RatingRecord,
 } from "./ratings.js";
+import { missingChecks } from "./scripts.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -20,6 +40,8 @@ export interface GenerateProjectOptions {
 export interface GeneratedProject {
   readonly directory: string;
   readonly files: readonly string[];
+  /** What the user still has to do for every selected check to run. */
+  readonly notices: readonly string[];
   /** What the project's manifest records about ratings, including those from earlier merges. */
   readonly rating?: RatingRecord | undefined;
 }
@@ -46,7 +68,7 @@ export async function generateProject(options: GenerateProjectOptions): Promise<
   await writeFiles(directory, files);
 
   const rating = options.selection.mode === "features" ? options.selection.rating : undefined;
-  return { directory, files: Object.keys(files).sort(), rating };
+  return { directory, files: Object.keys(files).sort(), notices: [], rating };
 }
 
 export async function mergeProject(options: GenerateProjectOptions): Promise<GeneratedProject> {
@@ -55,48 +77,68 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
 
   const projectName = normalizePackageName(basename(directory));
   const { selection } = options;
-  const recorded = await readRecordedProject(directory);
+  const installed = await readInstalled(directory);
+  const packageManager = installed?.packageManager ?? selection.packageManager;
+  const whole: FeatureSelection = {
+    ...selection,
+    packageManager,
+    features: [...new Set([...(installed?.features ?? []), ...selection.features])],
+  };
   const rating = mergeRatingRecords(
-    recorded.rating,
+    installed?.rating,
     selection.mode === "features" ? selection.rating : undefined,
-    [...selection.features, ...recorded.features],
+    whole.features,
   );
-  const files = projectFiles(projectName, selection, { examples: false, rating });
+  const entries = await readdir(directory);
+  const tests = { tests: entries.includes("tests") };
+  const scripts = projectScripts(whole, tests);
+  const files = projectFiles(projectName, selection, { examples: false, whole, scripts, rating });
+  // A workflow from an earlier command gains the new step, and nothing else.
+  const command = packageScriptCommand(packageManager, "mutation");
+  const addsMutationStep =
+    selection.features.includes("mutation-testing") &&
+    !selection.features.includes("github-actions") &&
+    installed?.features.includes("github-actions") === true;
   const sections: readonly SectionChange[] = [
     {
       path: "README.md",
-      previous: readmeRatingsSection(recorded.rating),
+      previous: readmeRatingsSection(installed?.rating),
       next: readmeRatingsSection(rating),
     },
     {
       path: "AGENTS.md",
-      previous: agentInstructionsSection(recorded.rating),
+      previous: agentInstructionsSection(installed?.rating),
       next: agentInstructionsSection(rating),
     },
   ];
-  const changes = await planMerge(directory, files, sections, rating !== undefined);
+  const reconciles = reconcileFiles(files, { keepLineEndings: rating !== undefined });
+  const changes = await planMerge(directory, {
+    ...reconciles,
+    ...reconcileSections(sections, reconciles),
+    "package.json": reconcilePackageJson(files["package.json"] ?? "", { installed, whole }),
+    ...(addsMutationStep
+      ? { [ciWorkflow]: (existing: string | undefined) => addMutationStep(existing, command) }
+      : {}),
+  });
 
-  if (changes.conflicts.length > 0) {
-    throw new MergeConflictError(changes.conflicts);
-  }
+  const conflicts = [
+    ...changes.conflicts,
+    ...(selection.features.includes("mutation-testing") ? hidingStrykerConfigs(entries) : []),
+  ];
+  if (conflicts.length > 0) throw new MergeConflictError(conflicts);
 
   await writeFiles(directory, changes.files);
-  return { directory, files: Object.keys(changes.files).sort(), rating };
-}
-
-/** What the existing manifest says the project already has. */
-async function readRecordedProject(
-  directory: string,
-): Promise<{ readonly features: readonly unknown[]; readonly rating: RatingRecord | undefined }> {
-  const path = ".agent-stack/manifest.json";
-  const destination = resolve(directory, path);
-  await assertSafeDestination(directory, path, destination);
-  const content = await readExistingFile(destination);
-  if (content === undefined) return { features: [], rating: undefined };
-  const manifest = parseJsonObject(path, content);
+  const merged = parseJsonObject(
+    "package.json",
+    await readFile(resolve(directory, "package.json"), "utf8"),
+  );
   return {
-    features: Array.isArray(manifest.features) ? manifest.features : [],
-    rating: readRatingRecord(manifest),
+    directory,
+    files: Object.keys(changes.files).sort(),
+    notices: missingChecks(stringEntries(merged.scripts), projectChecks(whole, tests), (script) =>
+      packageScriptCommand(packageManager, script),
+    ),
+    rating,
   };
 }
 
@@ -113,6 +155,102 @@ async function writeFiles(
   }
 }
 
+const manifestPath = ".agent-stack/manifest.json";
+const ciWorkflow = ".github/workflows/ci.yml";
+
+/** The files Stryker uses before it looks for `stryker.config.mjs`, found by running it. */
+const earlierStrykerConfigs = [
+  "stryker.conf.json",
+  "stryker.conf.js",
+  "stryker.conf.mjs",
+  "stryker.conf.cjs",
+  "stryker.config.json",
+  "stryker.config.js",
+];
+
+function hidingStrykerConfigs(entries: readonly string[]): readonly string[] {
+  return earlierStrykerConfigs
+    .filter((name) => entries.includes(name))
+    .map(
+      (name) =>
+        `${name}: Stryker reads it instead of stryker.config.mjs. Move its settings to stryker.config.mjs and delete it`,
+    );
+}
+
+/** What earlier commands recorded in the project's manifest, if there is one. */
+interface Installed {
+  readonly features: readonly FeatureId[];
+  readonly packageManager: PackageManager;
+  readonly rating: RatingRecord | undefined;
+}
+
+async function readInstalled(directory: string): Promise<Installed | undefined> {
+  const path = resolve(directory, manifestPath);
+  await assertSafeDestination(directory, manifestPath, path);
+  const content = await readExistingFile(path);
+  if (content === undefined) return undefined;
+  const manifest = parseJsonObject(manifestPath, content);
+  const features = Array.isArray(manifest.features) ? manifest.features : [];
+  return {
+    features: features.filter(isFeatureId),
+    packageManager: manifest.packageManager === "bun" ? "bun" : "pnpm",
+    rating: readRatingRecord(manifest),
+  };
+}
+
+function isFeatureId(value: unknown): value is FeatureId {
+  const core: readonly unknown[] = [...coreFeatures, "typescript-node-bun"];
+  return core.includes(value) || featureCatalog.some(({ id }) => id === value);
+}
+
+/** A script that is exactly what earlier commands generated is replaced; any other is kept. */
+function reconcilePackageJson(
+  generated: string,
+  { installed, whole }: { readonly installed: Installed | undefined; whole: FeatureSelection },
+): Reconcile {
+  // The two forms of each script: with a `tests` folder and without one.
+  const variants = (features: readonly FeatureId[]): readonly Readonly<Record<string, string>>[] =>
+    [true, false].map((tests) => projectScripts({ ...whole, features }, { tests }));
+  const before = installed === undefined ? [] : variants(installed.features);
+  const now = variants(whole.features);
+  return (existing) =>
+    existing === undefined
+      ? { content: prepareNewFile("package.json", generated), changed: true, conflicts: [] }
+      : mergePackageJson(
+          existing,
+          generated,
+          (name, script) =>
+            before.some((scripts) => scripts[name] === script) &&
+            !now.some((scripts) => scripts[name] === script),
+        );
+}
+
+function stringEntries(value: unknown): Readonly<Record<string, string>> {
+  return Object.fromEntries(
+    Object.entries(value ?? {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
+}
+
+/** Turns the text a file has now, if there is one, into the text it should have. */
+type Reconcile = (existingContent: string | undefined) => Reconciliation;
+
+function reconcileFiles(
+  files: Readonly<Record<string, string>>,
+  options: Parameters<typeof reconcileFile>[3],
+): Readonly<Record<string, Reconcile>> {
+  return Object.fromEntries(
+    Object.entries(files).map(([path, generated]): [string, Reconcile] => [
+      path,
+      (existing) =>
+        existing === undefined
+          ? { content: prepareNewFile(path, generated), changed: true, conflicts: [] }
+          : reconcileFile(path, existing, generated, options),
+    ]),
+  );
+}
+
 /** A section that rating records put in a file, as it was and as it should be. */
 interface SectionChange {
   readonly path: string;
@@ -121,48 +259,54 @@ interface SectionChange {
 }
 
 /**
- * A file this run generates is reconciled with the existing one. A file it does not generate is
- * read only to change a section an earlier run wrote there.
+ * Changes the sections an earlier command wrote. A file this command generates is then reconciled
+ * as usual, and gets the new section with the rest of its block. Any other file only has its
+ * section changed, and is not created.
  */
+function reconcileSections(
+  sections: readonly SectionChange[],
+  reconciles: Readonly<Record<string, Reconcile>>,
+): Readonly<Record<string, Reconcile>> {
+  return Object.fromEntries(
+    sections
+      .filter(({ previous, next }) => previous !== "" && previous !== next)
+      .map(({ path, previous, next }): [string, Reconcile] => {
+        const reconcile = reconciles[path];
+        return [
+          path,
+          (existing) => {
+            if (existing === undefined) {
+              return reconcile?.(existing) ?? { content: "", changed: false, conflicts: [] };
+            }
+            const content = replaceSection(existing, previous, reconcile === undefined ? next : "");
+            return {
+              ...(reconcile?.(content) ?? { content, conflicts: [] }),
+              changed: true,
+            };
+          },
+        ];
+      }),
+  );
+}
+
 async function planMerge(
   directory: string,
-  files: Readonly<Record<string, string>>,
-  sections: readonly SectionChange[],
-  rated: boolean,
+  reconciles: Readonly<Record<string, Reconcile>>,
 ): Promise<{ readonly files: Record<string, string>; readonly conflicts: readonly string[] }> {
   const planned: Record<string, string> = {};
   const conflicts: string[] = [];
-  const outdated = sections.filter(({ previous, next }) => previous !== "" && previous !== next);
-  const paths = new Set([...Object.keys(files), ...outdated.map(({ path }) => path)]);
 
-  for (const relativePath of paths) {
-    const generatedContent = files[relativePath];
+  for (const [relativePath, reconcile] of Object.entries(reconciles)) {
     const destination = resolve(directory, relativePath);
     await assertSafeDestination(directory, relativePath, destination);
     const existingContent = await readExistingFile(destination);
-
-    if (existingContent === undefined) {
-      if (generatedContent !== undefined) {
-        planned[relativePath] = prepareNewFile(relativePath, generatedContent);
-      }
-      continue;
-    }
-    const section = outdated.find(({ path }) => path === relativePath);
-    const current =
-      section === undefined
-        ? existingContent
-        : replaceSection(
-            existingContent,
-            section.previous,
-            // A regenerated file gets the new section with the rest of its block.
-            generatedContent === undefined ? section.next : "",
-          );
-    const reconciliation =
-      generatedContent === undefined
-        ? { content: current, conflicts: [] }
-        : reconcileFile(relativePath, current, generatedContent, { keepLineEndings: rated });
+    const reconciliation = reconcile(existingContent);
     conflicts.push(...reconciliation.conflicts);
-    if (reconciliation.conflicts.length === 0 && reconciliation.content !== existingContent) {
+    if (
+      reconciliation.changed &&
+      reconciliation.conflicts.length === 0 &&
+      reconciliation.content !== existingContent
+    ) {
       planned[relativePath] = reconciliation.content;
     }
   }

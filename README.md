@@ -13,7 +13,7 @@ Stricter checks can be added one by one: strict types (`strict-types`), strict l
 | `state-machine-testing` | A transition the model forbids. |
 | `mutation-testing` | Tests that run code without checking it. |
 
-Mutation testing runs through the `mutation` script, and in its own GitHub Actions step when `github-actions` is selected. It is not part of `check`, and it fails below a mutation score of 60.
+Mutation testing runs through the `mutation` script, and in its own GitHub Actions step when `github-actions` is selected, in the same command or an earlier one. It is not part of `check`, and it fails below a mutation score of 60.
 
 ## Development
 
@@ -73,7 +73,11 @@ Every preset generates `.agent-stack/shipping-gates.json`, a cumulative release 
 
 The generated project records and uses the package manager selected during interactive scaffolding. Preset scaffolding currently uses pnpm.
 
-Merge reconciles supported artifacts semantically: package scripts and dependencies by name, JSON configuration by key and array entry, linter imports and extensions, workflow triggers/jobs/steps, and Markdown inside `agent-stack` managed blocks. User-owned values are preserved; incompatible JSON values report the exact key and prevent all writes. Repeating the same merge is idempotent.
+Merge reconciles supported artifacts semantically: package scripts and dependencies by name, JSON configuration by key and array entry, linter imports and extensions, workflow triggers/jobs/steps, and Markdown inside `agent-stack` managed blocks. User-owned values are preserved; incompatible JSON values report the exact key and prevent all writes. A config that cannot be edited safely, or an installed Oxlint too old for `strict-lint`, is also reported and prevents all writes. Repeating the same merge is idempotent.
+
+A merge replaces a `package.json` script only when it is exactly what the CLI generates for the features recorded in `.agent-stack/manifest.json`, so `check` and `lint` also run the added checks. Any other script is yours and stays as it is. For each selected check that `check` does not surely run, or `mutation` for mutation testing, the merge still succeeds and prints a line that names the script and the command to add, for example `Not checked yet: package.json: the kept script "check" does not run Oxlint. Add "pnpm lint" to it.` Pipes, `||`, and tools such as `run-s` are not followed, so a line can also name a check that already runs. Repeating the merge prints the same lines until the script runs the check.
+
+A Stryker config that Stryker reads before `stryker.config.mjs`, such as `stryker.config.json`, is reported when `mutation-testing` is merged and prevents all writes.
 
 ## Project ratings
 
