@@ -2472,6 +2472,47 @@ describe("features removed by hand", () => {
     ]);
   });
 
+  it.each(
+    (["pnpm", "bun"] as const).flatMap((packageManager) =>
+      (
+        [
+          [["vitest", "mutation-testing"], "github-actions"],
+          [["vitest", "mutation-testing", "github-actions"], "gitleaks"],
+        ] as const
+      ).flatMap(([created, added]) =>
+        ["deleted", "renamed"].map((change) => ({ packageManager, created, added, change })),
+      ),
+    ),
+  )(
+    "adds no $packageManager step for a $change mutation script: $created, then $added",
+    async ({ packageManager, created, added, change }) => {
+      const { directory } = await generate(created, packageManager);
+      const contents = await readPackage(directory);
+      const scripts = {
+        ...without(contents.scripts, "mutation"),
+        ...(change === "renamed" ? { "test:mutation": "stryker run" } : {}),
+      };
+      await writeFile(join(directory, "package.json"), JSON.stringify({ ...contents, scripts }));
+      const workflowPath = join(directory, ".github/workflows/ci.yml");
+      if (added === "gitleaks") {
+        const workflow = await readFile(workflowPath, "utf8");
+        const edited = workflow.replace(/^.*\bmutation\n/m, "");
+        expect(edited).not.toBe(workflow);
+        await writeFile(workflowPath, edited);
+      }
+
+      await mergeProject({
+        targetDirectory: directory,
+        selection: createFeatureSelection([added], packageManager),
+      });
+
+      expect((await readPackage(directory)).scripts).toEqual(scripts);
+      const workflow = await readFile(workflowPath, "utf8");
+      expect(workflow).toContain(`- run: ${packageManager} check`);
+      expect(workflow).not.toContain("mutation");
+    },
+  );
+
   it("adds the script that a replaced one calls", async () => {
     const { scripts, notices } = await mergeInto(["oxlint", "vitest"], removeOxlint({}), ["oxfmt"]);
 

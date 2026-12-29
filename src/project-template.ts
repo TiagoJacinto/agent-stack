@@ -99,7 +99,11 @@ export function projectFiles(
     files["stryker.config.mjs"] = strykerConfig(selection);
   }
   if (has(selection, "github-actions")) {
-    files[".github/workflows/ci.yml"] = githubWorkflow(selection, has(whole, "mutation-testing"));
+    // A merge leaves the script out when the user has removed it.
+    files[".github/workflows/ci.yml"] = githubWorkflow(
+      selection,
+      Object.hasOwn(scripts, "mutation"),
+    );
   }
   if (has(selection, "gitleaks")) {
     files[".gitleaks.toml"] = text`
