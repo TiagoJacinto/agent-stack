@@ -356,29 +356,6 @@ function mergeOxlintConfig(existingContent: string, generatedContent: string): R
     return { content: existingContent, changed: false, conflicts: ["oxlint.config.ts"] };
   }
 
-  const generatedOverrides = topLevelProperty(
-    generatedContent,
-    configObjectOpen(generatedContent),
-    "overrides",
-  );
-  if (generatedOverrides !== undefined) {
-    const path = "oxlint.config.ts.overrides";
-    const overrides =
-      lookupProperty(merged, configObjectOpen(merged), "overrides").kind === "unknown"
-        ? { content: merged, conflicts: [path] }
-        : mergeArrayProperty(
-            merged,
-            "overrides",
-            arrayValueEntries(generatedOverrides.value.trim()),
-            configObjectOpen(merged),
-            path,
-          );
-    if (overrides.conflicts.length > 0) {
-      return { content: existingContent, changed: false, conflicts: overrides.conflicts };
-    }
-    merged = overrides.content;
-  }
-
   if (propertyObjectOpen(generatedContent, "options") !== undefined) {
     const typeAware = mergeTypeAware(merged);
     if (typeAware.conflicts.length > 0) {

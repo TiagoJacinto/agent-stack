@@ -1340,30 +1340,31 @@ describe("merging into configs that cannot be read literally", () => {
 });
 
 describe("strict rules and the vendored plugin", () => {
+  const strictOverrides = async (directory: string): Promise<unknown> =>
+    evaluateGeneratedModule<{ overrides?: unknown }>(await read(directory, "oxlint.strict.mjs"))
+      .overrides;
   const override = {
     files: ["tools/oxlint/anti-slop/**"],
     rules: { "typescript/switch-exhaustiveness-check": "off" },
   };
-  const modules = { ...generatedConfigModules, "./oxlint.strict.mjs": { default: {} } };
-  const overrides = async (directory: string): Promise<unknown> =>
-    evaluateGeneratedModule<{ overrides?: unknown }>(
-      await read(directory, "oxlint.config.ts"),
-      modules,
-    ).overrides;
 
-  it("turns off only the failing rule for the vendored folder", async () => {
-    expect(await overrides((await generate(["strict-lint", "anti-slop"])).directory)).toEqual([
-      override,
-    ]);
-    for (const features of [
-      ["strict-lint"],
-      ["anti-slop"],
-      ["strict-lint", "anti-slop", "ultracite"],
-    ] as const) {
-      const { directory } = await generate(features);
-      expect(await read(directory, "oxlint.config.ts")).not.toContain("overrides");
-    }
-  });
+  it.each([
+    { first: ["strict-lint", "anti-slop"], second: ["strict-lint"] },
+    { first: ["anti-slop"], second: ["strict-lint"] },
+    { first: ["strict-lint"], second: ["anti-slop"] },
+  ] as const)(
+    "turns off only the failing rule for the vendored folder: $first, then $second",
+    async ({ first, second }) => {
+      const { directory } = await generate(first);
+      await mergeProject({
+        targetDirectory: directory,
+        selection: createFeatureSelection(second),
+      });
+
+      expect(await strictOverrides(directory)).toEqual([override]);
+      expect(await read(directory, "oxlint.config.ts")).toContain("extends: [strict]");
+    },
+  );
 
   it("keeps the user's overrides when merging", async () => {
     const targetDirectory = await createTemporaryDirectory();
@@ -1376,7 +1377,11 @@ describe("strict rules and the vendored plugin", () => {
 
     await mergeProject({ targetDirectory, selection });
 
-    expect(await overrides(targetDirectory)).toEqual([{ files: ["a/**"], rules: {} }, override]);
+    const config = evaluateGeneratedModule<{ overrides: unknown }>(
+      await read(targetDirectory, "oxlint.config.ts"),
+      { ...generatedConfigModules, "./oxlint.strict.mjs": { default: {} } },
+    );
+    expect(config.overrides).toEqual([{ files: ["a/**"], rules: {} }]);
     expect((await mergeProject({ targetDirectory, selection })).files).toEqual([]);
   });
 });
