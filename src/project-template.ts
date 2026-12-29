@@ -103,7 +103,11 @@ export function projectFiles(
     files["stryker.config.mjs"] = strykerConfig(selection);
   }
   if (has(selection, "github-actions")) {
-    files[".github/workflows/ci.yml"] = githubWorkflow(selection, has(whole, "mutation-testing"));
+    // A merge leaves the script out when the user has removed it.
+    files[".github/workflows/ci.yml"] = githubWorkflow(
+      selection,
+      Object.hasOwn(scripts, "mutation"),
+    );
   }
   if (has(selection, "gitleaks")) {
     files[".gitleaks.toml"] = text`
@@ -159,6 +163,21 @@ export interface ProjectCheck {
   readonly script: string;
   readonly command: string;
 }
+
+/** The feature that brings each tool, and the package it needs. TypeScript is always there. */
+export const toolSources: Readonly<
+  Record<
+    Exclude<ProjectCheck["tool"], "tsc">,
+    { readonly feature: FeatureId; readonly dependency: string }
+  >
+> = {
+  oxfmt: { feature: "oxfmt", dependency: "oxfmt" },
+  oxlint: { feature: "oxlint", dependency: "oxlint" },
+  eslint: { feature: "eslint", dependency: "eslint" },
+  vite: { feature: "vite-react", dependency: "vite" },
+  vitest: { feature: "vitest", dependency: "vitest" },
+  stryker: { feature: "mutation-testing", dependency: "@stryker-mutator/core" },
+};
 
 /** `tests` is false for an existing project without that folder, which ESLint refuses to lint. */
 export function projectChecks(

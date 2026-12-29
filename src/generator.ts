@@ -22,6 +22,7 @@ import {
   projectChecks,
   projectFiles,
   projectScripts,
+  toolSources,
 } from "./project-template.js";
 import {
   agentInstructionsSection,
@@ -79,19 +80,33 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   const { selection } = options;
   const installed = await readInstalled(directory);
   const packageManager = installed?.packageManager ?? selection.packageManager;
+  const earlier = { ...selection, packageManager, features: installed?.features ?? [] };
+  const present = await readPackageEntries(directory);
+  const removed = removedFeatures(present, earlier).filter(
+    (feature) => !selection.features.includes(feature),
+  );
+  const recorded: FeatureSelection = {
+    ...earlier,
+    features: [...new Set([...earlier.features, ...selection.features])],
+  };
   const whole: FeatureSelection = {
-    ...selection,
-    packageManager,
-    features: [...new Set([...(installed?.features ?? []), ...selection.features])],
+    ...recorded,
+    // A project that left Vitest still has its `tests` folder, which the linters check.
+    features: recorded.features.filter(
+      (feature) => feature === "vitest" || !removed.includes(feature),
+    ),
   };
   const rating = mergeRatingRecords(
     installed?.rating,
     selection.mode === "features" ? selection.rating : undefined,
-    whole.features,
+    recorded.features,
   );
   const entries = await readdir(directory);
   const tests = { tests: entries.includes("tests") };
-  const scripts = projectScripts(whole, tests);
+  const scripts = mergedScripts(
+    { present: present.scripts, earlier, selection, recorded },
+    projectScripts(whole, tests),
+  );
   const files = projectFiles(projectName, selection, { examples: false, whole, scripts, rating });
   // A workflow from an earlier command gains the new step, and nothing else.
   const command = packageScriptCommand(packageManager, "mutation");
@@ -115,7 +130,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   const changes = await planMerge(directory, {
     ...reconciles,
     ...reconcileSections(sections, reconciles),
-    "package.json": reconcilePackageJson(files["package.json"] ?? "", { installed, whole }),
+    "package.json": reconcilePackageJson(files["package.json"] ?? "", { earlier, whole }),
     ...(addsMutationStep
       ? { [ciWorkflow]: (existing: string | undefined) => addMutationStep(existing, command) }
       : {}),
@@ -128,15 +143,18 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   if (conflicts.length > 0) throw new MergeConflictError(conflicts);
 
   await writeFiles(directory, changes.files);
-  const merged = parseJsonObject(
-    "package.json",
-    await readFile(resolve(directory, "package.json"), "utf8"),
-  );
+  const merged = await readPackageEntries(directory);
   return {
     directory,
     files: Object.keys(changes.files).sort(),
-    notices: missingChecks(stringEntries(merged.scripts), projectChecks(whole, tests), (script) =>
-      packageScriptCommand(packageManager, script),
+    notices: missingChecks(
+      merged.scripts,
+      projectChecks(whole, tests).filter(
+        ({ tool, script }) =>
+          Object.hasOwn(scripts, script) &&
+          (tool === "tsc" || !removed.includes(toolSources[tool].feature)),
+      ),
+      (script) => packageScriptCommand(packageManager, script),
     ),
     rating,
   };
@@ -203,16 +221,88 @@ function isFeatureId(value: unknown): value is FeatureId {
   return core.includes(value) || featureCatalog.some(({ id }) => id === value);
 }
 
+type Scripts = Readonly<Record<string, string>>;
+
+/** Whether a script is exactly what the CLI generates, with a `tests` folder or without one. */
+function isGenerated(selection: FeatureSelection, name: string, script: unknown): boolean {
+  return [true, false].some((tests) => projectScripts(selection, { tests })[name] === script);
+}
+
+/** Whether `check` is still the one that earlier commands generated, and calls the script. */
+function generatedCheckCalls(scripts: Scripts, earlier: FeatureSelection, script: string): boolean {
+  const { check } = scripts;
+  return (
+    check !== undefined &&
+    isGenerated(earlier, "check", check) &&
+    check.split(" && ").includes(packageScriptCommand(earlier.packageManager, script))
+  );
+}
+
+/**
+ * The scripts to merge. One that is gone from the project comes back only when this command selects
+ * its feature or the generated `check` calls it.
+ */
+function mergedScripts(
+  {
+    present,
+    earlier,
+    selection,
+    recorded,
+  }: {
+    readonly present: Scripts;
+    readonly earlier: FeatureSelection;
+    readonly selection: FeatureSelection;
+    /** Everything recorded or selected, also when the user has removed it. */
+    readonly recorded: FeatureSelection;
+  },
+  generated: Scripts,
+): Scripts {
+  const selected = projectScripts(selection);
+  const scripts = Object.fromEntries(
+    Object.entries(generated).filter(
+      ([name]) =>
+        Object.hasOwn(present, name) ||
+        Object.hasOwn(selected, name) ||
+        generatedCheckCalls(present, earlier, name),
+    ),
+  );
+  // `check` also calls a script that the user now runs another tool with.
+  const callable = Object.keys({ ...present, ...scripts }).map((name) =>
+    packageScriptCommand(recorded.packageManager, name),
+  );
+  const check = (projectScripts(recorded)["check"] ?? "")
+    .split(" && ")
+    .filter((command) => callable.includes(command))
+    .join(" && ");
+  return { ...scripts, check };
+}
+
+/**
+ * The recorded features whose tool the user has removed from `package.json`: the dependency is
+ * gone, and the script is no longer the generated one. A script that is gone while the generated
+ * `check` still calls it does not count, since it is added again.
+ */
+function removedFeatures(
+  { scripts, dependencies }: PackageEntries,
+  earlier: FeatureSelection,
+): readonly FeatureId[] {
+  return projectChecks(earlier).flatMap(({ tool, script }) => {
+    if (tool === "tsc") return [];
+    const { feature, dependency } = toolSources[tool];
+    const kept =
+      dependencies.includes(dependency) ||
+      (Object.hasOwn(scripts, script)
+        ? isGenerated(earlier, script, scripts[script])
+        : generatedCheckCalls(scripts, earlier, script));
+    return kept ? [] : [feature];
+  });
+}
+
 /** A script that is exactly what earlier commands generated is replaced; any other is kept. */
 function reconcilePackageJson(
   generated: string,
-  { installed, whole }: { readonly installed: Installed | undefined; whole: FeatureSelection },
+  { earlier, whole }: { readonly earlier: FeatureSelection; readonly whole: FeatureSelection },
 ): Reconcile {
-  // The two forms of each script: with a `tests` folder and without one.
-  const variants = (features: readonly FeatureId[]): readonly Readonly<Record<string, string>>[] =>
-    [true, false].map((tests) => projectScripts({ ...whole, features }, { tests }));
-  const before = installed === undefined ? [] : variants(installed.features);
-  const now = variants(whole.features);
   return (existing) =>
     existing === undefined
       ? { content: prepareNewFile("package.json", generated), changed: true, conflicts: [] }
@@ -220,9 +310,28 @@ function reconcilePackageJson(
           existing,
           generated,
           (name, script) =>
-            before.some((scripts) => scripts[name] === script) &&
-            !now.some((scripts) => scripts[name] === script),
+            earlier.features.length > 0 &&
+            isGenerated(earlier, name, script) &&
+            !isGenerated(whole, name, script),
         );
+}
+
+interface PackageEntries {
+  readonly scripts: Scripts;
+  /** The names of the dependencies and development dependencies. */
+  readonly dependencies: readonly string[];
+}
+
+async function readPackageEntries(directory: string): Promise<PackageEntries> {
+  const path = resolve(directory, "package.json");
+  await assertSafeDestination(directory, "package.json", path);
+  const contents = parseJsonObject("package.json", (await readExistingFile(path)) ?? "{}");
+  return {
+    scripts: stringEntries(contents.scripts),
+    dependencies: [contents.dependencies, contents.devDependencies].flatMap((entries) =>
+      Object.keys(stringEntries(entries)),
+    ),
+  };
 }
 
 function stringEntries(value: unknown): Readonly<Record<string, string>> {
