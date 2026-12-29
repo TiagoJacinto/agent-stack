@@ -2,6 +2,18 @@
 
 `create-agent-stack` progressively scaffolds verified, agent-ready TypeScript projects.
 The preset ladder supports Minimum, Low, Medium, High, and Maximum, plus individual feature selection.
+Stricter checks can be added one by one: strict types (`strict-types`), strict linting (`strict-lint`), typed errors (`typed-errors`), property-based testing (`property-testing`), state-machine testing (`state-machine-testing`), and mutation testing (`mutation-testing`).
+
+| Check | What it catches |
+| --- | --- |
+| `strict-types` | Missing returns, fallthrough cases, and swapped kinds of ID. |
+| `strict-lint` | Unhandled promises, unsafe `any` values, and unhandled `switch` cases. |
+| `typed-errors` | A declared failure that is left unhandled. |
+| `property-testing` | A rule that breaks for an input no example covers. |
+| `state-machine-testing` | A transition the model forbids. |
+| `mutation-testing` | Tests that run code without checking it. |
+
+Mutation testing runs through the `mutation` script, and in its own GitHub Actions step when `github-actions` is selected. It is not part of `check`, and it fails below a mutation score of 60.
 
 ## Development
 

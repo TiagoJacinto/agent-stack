@@ -338,7 +338,36 @@ function mergeOxlintConfig(existingContent: string, generatedContent: string): R
   if (!hasConfigObject(merged)) {
     return { content: existingContent, changed: false, conflicts: ["oxlint.config.ts"] };
   }
+
+  if (propertyObjectOpen(generatedContent, "options") !== undefined) {
+    const typeAware = mergeTypeAware(merged);
+    if (typeAware.conflicts.length > 0) {
+      return { content: existingContent, changed: false, conflicts: typeAware.conflicts };
+    }
+    merged = typeAware.content;
+  }
   return reconciled(merged);
+}
+
+function mergeTypeAware(content: string): Reconciliation {
+  const options = topLevelProperty(content, configObjectOpen(content), "options");
+  if (options === undefined) {
+    return reconciled(insertConfigProperty(content, "options: { typeAware: true },"));
+  }
+
+  const objectOpen = propertyObjectOpen(content, "options");
+  if (objectOpen === undefined) {
+    return { content, changed: false, conflicts: ["oxlint.config.ts.options"] };
+  }
+
+  const typeAware = topLevelProperty(content, objectOpen, "typeAware");
+  if (typeAware === undefined) {
+    return reconciled(insertPropertyAt(content, objectOpen, "typeAware: true"));
+  }
+
+  return typeAware.value.trim() === "true"
+    ? { content, changed: false, conflicts: [] }
+    : { content, changed: false, conflicts: ["oxlint.config.ts.options.typeAware"] };
 }
 
 function mergeEslintConfig(existingContent: string, generatedContent: string): Reconciliation {

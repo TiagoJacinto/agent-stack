@@ -58,7 +58,18 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   return { directory, files: Object.keys(changes.files).sort() };
 }
 
-const mergeOnlyExclusions = new Set(["src/index.ts", "tests/index.test.ts"]);
+/** Example code, which a new project starts with and an existing project does not need. */
+const mergeOnlyExclusions = new Set([
+  "src/index.ts",
+  "src/ids.ts",
+  "src/ranking.ts",
+  "src/poll.ts",
+  "tests/index.test.ts",
+  "tests/ids.test.ts",
+  "tests/result.test.ts",
+  "tests/ranking.test.ts",
+  "tests/poll.test.ts",
+]);
 
 async function writeFiles(
   directory: string,

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -979,4 +979,238 @@ async function createTemporaryDirectory(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "create-agent-stack-"));
   temporaryDirectories.push(directory);
   return directory;
+}
+
+const strictChecks = [
+  "strict-types",
+  "strict-lint",
+  "typed-errors",
+  "state-machine-testing",
+] as const;
+
+const exampleFiles = [
+  "src/ids.ts",
+  "src/ranking.ts",
+  "src/poll.ts",
+  "tests/ids.test.ts",
+  "tests/result.test.ts",
+  "tests/ranking.test.ts",
+  "tests/poll.test.ts",
+];
+
+interface PackageContents {
+  readonly scripts: Record<string, string>;
+  readonly devDependencies: Record<string, string>;
+}
+
+describe("stricter checks", () => {
+  it("adds the strict compiler options and ID starter for strict types only", async () => {
+    const plain = await generate([]);
+    const strict = await generate(["strict-types"]);
+
+    const options = async (directory: string): Promise<Record<string, unknown>> =>
+      (JSON.parse(await read(directory, "tsconfig.json")) as { compilerOptions: object })
+        .compilerOptions as Record<string, unknown>;
+    const added = {
+      allowUnreachableCode: false,
+      allowUnusedLabels: false,
+      noFallthroughCasesInSwitch: true,
+      noImplicitOverride: true,
+      noImplicitReturns: true,
+      noPropertyAccessFromIndexSignature: true,
+      noUncheckedSideEffectImports: true,
+    };
+    expect(await options(strict.directory)).toEqual({
+      ...(await options(plain.directory)),
+      ...added,
+    });
+    expect(strict.files).toContain("src/ids.ts");
+    expect(strict.files).not.toContain("tests/ids.test.ts");
+    expect(plain.files).not.toContain("src/ids.ts");
+  });
+
+  it("adds tests for the ID and Result starters when Vitest is selected", async () => {
+    const { files } = await generate(["strict-types", "typed-errors", "vitest"]);
+
+    expect(files).toEqual(
+      expect.arrayContaining([
+        "src/ids.ts",
+        "src/result.ts",
+        "tests/ids.test.ts",
+        "tests/result.test.ts",
+      ]),
+    );
+  });
+
+  it("configures type-aware strict linting on top of Oxlint", async () => {
+    const { directory } = await generate(["strict-lint"]);
+
+    const packageJson = await readPackage(directory);
+    expect(packageJson.devDependencies).toMatchObject({
+      oxlint: "^1.81.0",
+      "oxlint-tsgolint": "^7.1.2000",
+    });
+    expect(await read(directory, "oxlint.strict.ts")).toContain("typescript/no-floating-promises");
+    expect(await read(directory, "oxlint.config.ts")).toBe(
+      'import { defineConfig } from "oxlint";\nimport strict from "./oxlint.strict.ts";\n\nexport default defineConfig({\n  extends: [strict],\n  options: { typeAware: true },\n});\n',
+    );
+  });
+
+  it("appends the strict rules last with Ultracite and anti-slop, and keeps local plugins", async () => {
+    const ultracite = await generate(["strict-lint", "anti-slop", "ultracite", "eslint"]);
+    const vendored = await generate(["strict-lint", "anti-slop"]);
+
+    expect(await read(ultracite.directory, "oxlint.config.ts")).toContain(
+      "  extends: [core, antislop, strict],\n  ignorePatterns: core.ignorePatterns,\n  options: { typeAware: true },",
+    );
+    const vendoredConfig = await read(vendored.directory, "oxlint.config.ts");
+    expect(vendoredConfig).toContain("  extends: [strict],\n  options: { typeAware: true },");
+    expect(vendoredConfig).toContain('name: "anti-slop",');
+  });
+
+  it("adds the poll starter and fast-check for state-machine testing", async () => {
+    const { directory, files } = await generate(["state-machine-testing"]);
+
+    expect(files).toEqual(expect.arrayContaining(["src/poll.ts", "tests/poll.test.ts"]));
+    expect((await readPackage(directory)).devDependencies).toHaveProperty("fast-check");
+  });
+
+  it("adds the ranking starter for property-based testing", async () => {
+    const { files } = await generate(["property-testing"]);
+
+    expect(files).toEqual(expect.arrayContaining(["src/ranking.ts", "tests/ranking.test.ts"]));
+  });
+
+  it("describes only the selected checks in the generated README", async () => {
+    const selected = await generate(["strict-types", "typed-errors"]);
+    const plain = await generate(["vitest"]);
+
+    const readme = await read(selected.directory, "README.md");
+    expect(readme).toContain("## What the checks catch");
+    expect(readme).toContain("src/ids.ts");
+    expect(readme).toContain("src/result.ts");
+    expect(readme).not.toContain("oxlint.strict.ts");
+    expect(await read(plain.directory, "README.md")).not.toContain("## What the checks catch");
+  });
+
+  it("generates the starters for a Bun vite-react project", async () => {
+    const { directory, files } = await generate(
+      [...strictChecks, "mutation-testing", "vite-react"],
+      "bun",
+    );
+
+    expect(files).toEqual(
+      expect.arrayContaining(["src/ids.ts", "src/result.ts", "src/poll.ts", "oxlint.strict.ts"]),
+    );
+    const stryker = evaluateGeneratedModule<{ mutate: string[] }>(
+      await read(directory, "stryker.config.mjs"),
+    );
+    expect(stryker.mutate).toEqual(["src/**/*.ts", "src/**/*.tsx", "!src/main.tsx"]);
+    expect(await read(directory, "tests/index.test.ts")).toContain("counts a click");
+    expect((await readPackage(directory)).devDependencies).toHaveProperty("jsdom");
+  });
+
+  it("sets the mutation threshold and tests the entry point only with mutation testing", async () => {
+    const mutated = await generate(["mutation-testing"]);
+    const plain = await generate(["vitest"]);
+
+    const stryker = evaluateGeneratedModule<{ thresholds: object; mutate: string[] }>(
+      await read(mutated.directory, "stryker.config.mjs"),
+    );
+    expect(stryker.thresholds).toEqual({ break: 60, high: 80, low: 60 });
+    expect(stryker.mutate).toEqual(["src/**/*.ts"]);
+    expect(await read(mutated.directory, "tests/index.test.ts")).toContain("process.argv");
+    expect(await read(plain.directory, "tests/index.test.ts")).not.toContain("process.argv");
+  });
+
+  it.each(["pnpm", "bun"] as const)(
+    "runs mutation as its own %s CI step and never as part of check",
+    async (packageManager) => {
+      const command = packageManager === "bun" ? "bun run mutation" : "pnpm mutation";
+      const mutated = await generate(["mutation-testing", "github-actions"], packageManager);
+      const plain = await generate(["vitest", "github-actions"], packageManager);
+
+      const steps = async (directory: string): Promise<readonly object[]> =>
+        parseWorkflow(await read(directory, ".github/workflows/ci.yml")).jobs.verify?.steps ?? [];
+      const runs = (await steps(mutated.directory)).map((step) => JSON.stringify(step));
+      expect(runs.indexOf(JSON.stringify({ run: command }))).toBeGreaterThan(
+        runs.indexOf(JSON.stringify({ run: `${packageManager} check` })),
+      );
+      expect(await steps(plain.directory)).not.toContainEqual({ run: command });
+      expect((await readPackage(mutated.directory)).scripts.check).not.toContain("mutation");
+    },
+  );
+});
+
+describe("merging stricter checks", () => {
+  it("adds the check files but no example code or starter tests", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+
+    await mergeProject({
+      targetDirectory,
+      selection: createFeatureSelection([...strictChecks, "property-testing"]),
+    });
+
+    await expect(read(targetDirectory, "src/result.ts")).resolves.toContain("matchError");
+    await expect(read(targetDirectory, "oxlint.strict.ts")).resolves.toContain("defineConfig");
+    for (const path of exampleFiles) {
+      await expect(read(targetDirectory, path)).rejects.toThrow();
+    }
+  });
+
+  it.each([
+    ["no options", "", {}],
+    ["other options", "  options: { denyWarnings: true },\n", { denyWarnings: true }],
+    ["type-aware already on", "  options: { typeAware: true },\n", {}],
+  ])("merges strict linting into a config with %s", async (_name, options, kept) => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(
+      join(targetDirectory, "oxlint.config.ts"),
+      `import { defineConfig } from "oxlint";\n\nexport default defineConfig({\n${options}  rules: { "no-alert": "warn" },\n});\n`,
+      "utf8",
+    );
+    const selection = createFeatureSelection(["strict-lint"]);
+
+    await mergeProject({ targetDirectory, selection });
+
+    const config = evaluateGeneratedModule<{ extends: object[]; options: object }>(
+      await read(targetDirectory, "oxlint.config.ts"),
+      { ...generatedConfigModules, "./oxlint.strict.ts": { default: { id: "strict" } } },
+    );
+    expect(config.extends).toEqual([{ id: "strict" }]);
+    expect(config.options).toEqual({ ...kept, typeAware: true });
+    expect((await mergeProject({ targetDirectory, selection })).files).toEqual([]);
+  });
+
+  it("refuses to override disabled type-aware linting and writes nothing", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    const existing =
+      'import { defineConfig } from "oxlint";\n\nexport default defineConfig({\n  options: { typeAware: false },\n});\n';
+    await writeFile(join(targetDirectory, "oxlint.config.ts"), existing, "utf8");
+
+    await expect(
+      mergeProject({ targetDirectory, selection: createFeatureSelection(["strict-lint"]) }),
+    ).rejects.toThrow("oxlint.config.ts.options.typeAware");
+
+    expect(await readdir(targetDirectory)).toEqual(["oxlint.config.ts"]);
+    expect(await read(targetDirectory, "oxlint.config.ts")).toBe(existing);
+  });
+});
+
+async function generate(
+  features: Parameters<typeof createFeatureSelection>[0],
+  packageManager: "pnpm" | "bun" = "pnpm",
+): Promise<{ readonly directory: string; readonly files: readonly string[] }> {
+  return generateProject({
+    targetDirectory: join(await createTemporaryDirectory(), "project"),
+    selection: createFeatureSelection(features, packageManager),
+  });
+}
+
+function read(directory: string, path: string): Promise<string> {
+  return readFile(join(directory, path), "utf8");
+}
+
+async function readPackage(directory: string): Promise<PackageContents> {
+  return JSON.parse(await read(directory, "package.json")) as PackageContents;
 }

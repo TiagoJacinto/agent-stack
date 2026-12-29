@@ -72,10 +72,14 @@ Feature: Create an agent stack project
       | oxlint           | Linting             |           |
       | anti-slop        | Anti-slop           | oxlint    |
       | anti-slop-effect | Anti-slop Effect    | anti-slop |
+      | strict-lint      | Strict linting      |           |
       | eslint           | ESLint              |           |
       | ultracite        | Ultracite           |           |
+      | strict-types     | Strict types        |           |
+      | typed-errors     | Typed errors        |           |
       | vitest           | Unit testing        |           |
       | property-testing | Property-based testing |           |
+      | state-machine-testing | State-machine testing |       |
       | mutation-testing | Mutation testing    |           |
       | agent-context    | Agent context       |           |
       | github-actions   | GitHub Actions      |           |
