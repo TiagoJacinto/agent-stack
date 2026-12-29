@@ -372,6 +372,10 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
           ).toBe(true);
           const answers = [
             "1",
+            "",
+            "",
+            "",
+            "",
             ...featureCatalog
               .filter(({ id, parent }) => parent === null && !preselected.includes(id))
               .map(({ id }) => (selectedInChooser.has(id) ? "y" : "n")),

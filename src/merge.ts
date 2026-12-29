@@ -42,7 +42,7 @@ const markdownStart = "<!-- agent-stack:start -->";
 const markdownEnd = "<!-- agent-stack:end -->";
 
 export function prepareNewFile(relativePath: string, generatedContent: string): string {
-  if (relativePath.endsWith(".md")) return mergeMarkdown("", generatedContent);
+  if (relativePath.endsWith(".md")) return mergeMarkdown("", generatedContent, false);
   return generatedContent;
 }
 
@@ -50,6 +50,7 @@ export function reconcileFile(
   relativePath: string,
   existingContent: string,
   generatedContent: string,
+  { keepLineEndings }: { readonly keepLineEndings: boolean } = { keepLineEndings: false },
 ): Reconciliation {
   if (existingContent === generatedContent) {
     return { content: existingContent, changed: false, conflicts: [] };
@@ -68,7 +69,7 @@ export function reconcileFile(
     return reconciled(mergeGitignore(existingContent, generatedContent));
   }
   if (relativePath.endsWith(".md")) {
-    return reconciled(mergeMarkdown(existingContent, generatedContent));
+    return reconciled(mergeMarkdown(existingContent, generatedContent, keepLineEndings));
   }
   const mergeConfig = moduleMerges[relativePath];
   if (mergeConfig !== undefined) {
@@ -337,6 +338,12 @@ function mergeManifest(existingContent: string, generatedContent: string): strin
     merged.preset = generated.preset;
   }
 
+  // The generated rating record already includes what the existing one keeps.
+  for (const key of ["ratings", "suggestions"]) {
+    const value = generated[key];
+    if (value !== undefined) merged[key] = value;
+  }
+
   return `${JSON.stringify(merged, null, 2)}\n`;
 }
 
@@ -374,13 +381,77 @@ function mergeGitignore(existingContent: string, generatedContent: string): stri
   return `${[...existingLines, ...additions].join("\n")}\n`;
 }
 
-function mergeMarkdown(existingContent: string, generatedContent: string): string {
-  const block = `${markdownStart}\n${generatedContent.trim()}\n${markdownEnd}`;
-  const managedBlock = new RegExp(
-    `${escapeRegExp(markdownStart)}[\\s\\S]*?${escapeRegExp(markdownEnd)}`,
+function managedBlockPattern(): RegExp {
+  return new RegExp(`${escapeRegExp(markdownStart)}[\\s\\S]*?${escapeRegExp(markdownEnd)}`);
+}
+
+/**
+ * Swaps a generated section for its new text, or removes it when that is empty. A section counts
+ * only while it is exactly as generated: after any edit it is the user's. Other line endings or a
+ * missing final newline are not edits, and are kept. Neither is a heading right below the section.
+ * The new text takes the place of one old copy, the managed block's if it has one, and other copies
+ * are removed.
+ */
+export function replaceSection(content: string, previous: string, next: string): string {
+  if (previous === "" || previous === next) return content;
+  if (!content.endsWith("\n")) {
+    return replaceSection(`${content}\n`, previous, next).replace(/\r?\n$/, "");
+  }
+  const anyEnding = escapeRegExp(previous).replaceAll("\n", "\\r?\\n");
+  const unedited = new RegExp(`${anyEnding}(?=$|\\r?\\n|<!--|#{1,6} )`, "g");
+  const block = managedBlockPattern().exec(content);
+  const parts =
+    block === null
+      ? [content]
+      : [content.slice(0, block.index), block[0], content.slice(block.index + block[0].length)];
+  const inBlock = block !== null && block[0].search(unedited) >= 0;
+  const target = inBlock ? 1 : parts.findIndex((part) => part.search(unedited) >= 0);
+  return parts
+    .map((part, index) => {
+      let replacement = index === target ? next : "";
+      return part.replace(unedited, (section) => {
+        const written = withLineEnding(replacement, mainLineEnding(section));
+        replacement = "";
+        return written;
+      });
+    })
+    .join("");
+}
+
+/** Which ending most lines have, so that one stray line does not decide for the whole text. */
+function mainLineEnding(content: string): string {
+  const lines = content.split("\n").length - 1;
+  const crlfLines = content.split("\r\n").length - 1;
+  return crlfLines * 2 > lines ? "\r\n" : "\n";
+}
+
+function withLineEnding(content: string, ending: string): string {
+  return content.replace(/\r?\n/g, ending);
+}
+
+/**
+ * To keep line endings, the block takes those of the block it replaces or the file it joins, and a
+ * file that differs from the generated one only in them is left alone.
+ */
+function mergeMarkdown(
+  existingContent: string,
+  generatedContent: string,
+  keepLineEndings: boolean,
+): string {
+  const managedBlock = managedBlockPattern();
+  const userContent = existingContent.trimEnd();
+  if (keepLineEndings && withLineEnding(userContent, "\n") === generatedContent.trimEnd()) {
+    return existingContent;
+  }
+  const existingBlock = managedBlock.exec(existingContent)?.[0];
+  const ending = keepLineEndings ? mainLineEnding(existingBlock ?? userContent) : "\n";
+  const block = withLineEnding(
+    `${markdownStart}\n${generatedContent.trim()}\n${markdownEnd}`,
+    ending,
   );
-  if (managedBlock.test(existingContent)) return existingContent.replace(managedBlock, block);
-  return `${existingContent.trimEnd()}\n\n${block}\n`;
+  return existingBlock === undefined
+    ? `${userContent}${ending}${ending}${block}${ending}`
+    : existingContent.replace(managedBlock, block);
 }
 
 type Entry = { readonly text: string; readonly key: string };

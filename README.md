@@ -58,9 +58,14 @@ bun create better-agent-stack --name my-project --no-interactive --features oxfm
 bun create better-agent-stack --name my-app --no-interactive --preset minimum --package-manager bun
 ```
 
-`--features` accepts a comma-separated list of optional feature IDs from the chooser. Without `--no-interactive`, those features are preselected and the chooser asks about the remaining features. With `--no-interactive`, `none` selects the core TypeScript setup and unlisted optional features stay off. Dependencies are included automatically. `--preset` and `--features` cannot be combined. `--name` accepts lowercase letters, numbers, and hyphens and creates a child directory in the current working directory; positional destination arguments are no longer accepted. Interactive creation prompts for a missing name, while non-interactive creation requires `--name` and either `--preset` or `--features`; invalid or unsupported combinations fail instead of prompting. Feature-selection options also work with `merge`, which continues to take the existing project path as its positional argument.
+`--features` accepts a comma-separated list of optional feature IDs from the chooser. Without `--no-interactive`, those features are preselected and the chooser asks about the remaining features. With `--no-interactive`, `none` selects only the core TypeScript setup and unlisted optional features stay off; accepted rating suggestions are added to it. Dependencies are included automatically. `--preset` and `--features` cannot be combined. `--name` accepts lowercase letters, numbers, and hyphens and creates a child directory in the current working directory; positional destination arguments are no longer accepted. Interactive creation prompts for a missing name, while non-interactive creation requires `--name` and at least one of `--preset`, `--features` or a rating; invalid or unsupported combinations fail instead of prompting. Feature-selection options also work with `merge`, which continues to take the existing project path as its positional argument.
 
-When `--preset` is omitted, the CLI first lets you choose pnpm or Bun, then asks about each top-level optional feature: formatting, linting, ESLint, Ultracite, unit testing, agent context, GitHub Actions, secret scanning, dependency auditing, mutation testing, and Vite + React. Selecting Vitest reveals property-based testing, selecting Oxlint reveals Anti-slop, selecting Anti-slop reveals Anti-slop Effect, and selecting Vite + React reveals the Babel-based and experimental Oxc-based React Compiler integrations. Choose at most one React Compiler integration. Type `y` to include a feature. TypeScript, Node.js, the selected package manager, and core scripts are always included. Selecting a feature also selects its dependencies; for example, secret scanning includes GitHub Actions and Anti-slop includes Oxlint.
+Rating flags work with `create` and `merge`, with or without `--no-interactive`, and combine with `--features`:
+
+- `--danger`, `--complexity`, `--vagueness`, `--exposure`: rate the project (see [Project ratings](#project-ratings)).
+- `--without <list>`: decline suggestions, comma-separated. Instruction names take spaces or hyphens.
+
+When `--preset` is omitted, the CLI first lets you choose pnpm or Bun, offers each rating you have not given (all can be skipped), then asks about each top-level optional feature: formatting, linting, strict linting, ESLint, Ultracite, strict types, typed errors, unit testing, property-based testing, state-machine testing, mutation testing, agent context, GitHub Actions, secret scanning, dependency auditing, and Vite + React. Selecting Oxlint reveals Anti-slop, selecting Anti-slop reveals Anti-slop Effect, and selecting Vite + React reveals the Babel-based and experimental Oxc-based React Compiler integrations. Choose at most one React Compiler integration. Type `y` to include a feature. TypeScript, Node.js, the selected package manager, and core scripts are always included. Selecting a feature also selects its dependencies; for example, secret scanning includes GitHub Actions and Anti-slop includes Oxlint.
 
 If Ultracite is selected without a linter, the interactive CLI asks which backend to add after the feature questions. Oxlint is the default. Non-interactive `--features ultracite` also resolves Oxlint automatically. If Oxlint or ESLint was already selected, that choice becomes Ultracite's backend without another question. Selecting both generates both configurations. Oxlint and Ultracite use one composed `oxlint.config.ts` file. Anti-slop without Ultracite vendors the plugin under `tools/oxlint/anti-slop/`. If Ultracite and Anti-slop Effect are selected together, the CLI warns that the Effect extension is unsupported and asks for confirmation before continuing.
 
@@ -72,9 +77,38 @@ Merge reconciles supported artifacts semantically: package scripts and dependenc
 
 A merge replaces a `package.json` script only when it is exactly what the CLI generates for the features recorded in `.agent-stack/manifest.json`, so `check` and `lint` also run the added checks. Any other script is yours and stays as it is. For each selected check that `check` does not surely run, or `mutation` for mutation testing, the merge still succeeds and prints a line that names the script and the command to add, for example `Not checked yet: package.json: the kept script "check" does not run Oxlint. Add "pnpm lint" to it.` Pipes, `||`, and tools such as `run-s` are not followed, so a line can also name a check that already runs. A command with an option that the CLI does not know to be harmless also counts as not surely running. So does one that names the source by a path pattern, even `src/**`, or that excludes a path with `!`, because it may leave files out. Use `.` or `src` instead. Repeating the merge prints the same lines until the script runs the check.
 
-To remove a feature by hand, delete its script and its dependency, and take the script out of `check`. For mutation testing, also delete the `mutation` step from `.github/workflows/ci.yml`. Later merges then neither bring the script back nor print a line about it, unless they select the feature again.
+To remove a feature by hand, delete its script and its dependency, and take the script out of `check`. For mutation testing, also delete the `mutation` step from `.github/workflows/ci.yml`. Later merges then neither bring the script back nor print a line about it, unless they select the feature again. To record the removal, also delete the feature, and any feature that needs it, from `features` in `.agent-stack/manifest.json`. For example, for `oxlint` also delete `strict-lint`.
 
 A Stryker config that Stryker reads before `stryker.config.mjs`, such as `stryker.config.json`, is reported when `mutation-testing` is merged and prevents all writes.
+
+## Project ratings
+
+Rate a project to get suggested checks. Each rating is separate, and they are never combined into one value. Give a number from 0 to 10, or `none` (0), `low` (2.5), `medium` (5), `high` (7.5) or `max` (10).
+
+- **Danger:** how bad a subtle mistake is.
+- **Complexity:** how difficult the work is once its scope is clear.
+- **Vagueness:** how much is still undecided.
+- **Exposure:** who can send the project input, from only you (`none`) to a public target handling money, credentials or personal data (`max`).
+
+| Rating | From 3.75 (medium) | From 6.25 (high) adds |
+| --- | --- | --- |
+| danger | `strict-types`, `strict-lint`, `typed-errors` | `mutation-testing`, independent review |
+| complexity | `property-testing` | `state-machine-testing` |
+| vagueness | example scenarios | human checkpoint |
+| exposure | `gitleaks`, `dependency-audit` | hostile-input tests |
+
+The cut-offs are starting policy, not calibrated predictions.
+
+```bash
+bunx create-better-agent-stack --name my-project --no-interactive --danger high --exposure 5 --without mutation-testing
+```
+
+- **Instructions are not enforced.** Independent review, example scenarios, human checkpoint and hostile-input tests are paragraphs in the generated `AGENTS.md` (accepting one includes `agent-context`). No check verifies them.
+- **Declining:** answer `n` at the `[Y/n]` question, or use `--without`. Dependencies of the features you keep are still included.
+- **A low rating waives nothing:** ratings only add suggestions; they never remove a check.
+- **Merging:** a new rating replaces that rating's earlier value and suggestions, and the others stay, with their accepted instructions. A merge updates the rating sections of `README.md` and `AGENTS.md`, and leaves a section you have edited as it is.
+
+The given ratings and each suggestion are recorded in `.agent-stack/manifest.json` and the generated `README.md`. The record shows what the CLI set up, not edits made by hand. After [removing a feature by hand](#current-usage), delete it from `features` in the manifest too, and the next merge records its suggestion as declined, unless that merge gives the same rating again without `--without`, which adds the feature back.
 
 ## Publish to npm
 

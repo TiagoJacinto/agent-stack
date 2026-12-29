@@ -1473,7 +1473,8 @@ function featureInput(
   confirmation?: "y" | "n",
   packageManager: "1" | "2" = "1",
 ): string {
-  return [packageManager, featureAnswers(selected, confirmation)].join("\n");
+  const skippedRatings = ["", "", "", ""];
+  return [packageManager, ...skippedRatings, featureAnswers(selected, confirmation)].join("\n");
 }
 
 async function expectFileToEqual(project: string, path: string, expected: string): Promise<void> {

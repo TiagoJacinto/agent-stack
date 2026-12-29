@@ -14,6 +14,7 @@ import {
   parseJsonObject,
   prepareNewFile,
   reconcileFile,
+  replaceSection,
   type Reconciliation,
 } from "./merge.js";
 import {
@@ -23,6 +24,13 @@ import {
   projectScripts,
   toolSources,
 } from "./project-template.js";
+import {
+  agentInstructionsSection,
+  mergeRatingRecords,
+  readmeRatingsSection,
+  readRatingRecord,
+  type RatingRecord,
+} from "./ratings.js";
 import { missingChecks } from "./scripts.js";
 
 export interface GenerateProjectOptions {
@@ -35,6 +43,8 @@ export interface GeneratedProject {
   readonly files: readonly string[];
   /** What the user still has to do for every selected check to run. */
   readonly notices: readonly string[];
+  /** What the project's manifest records about ratings, including those from earlier merges. */
+  readonly rating?: RatingRecord | undefined;
 }
 
 export class MergeConflictError extends Error {
@@ -44,6 +54,7 @@ export class MergeConflictError extends Error {
   }
 }
 
+/** Writes nothing: a missing directory counts as empty. */
 export async function ensureTargetDirectoryIsEmpty(targetDirectory: string): Promise<void> {
   await assertTargetIsEmpty(resolve(targetDirectory));
 }
@@ -54,9 +65,11 @@ export async function generateProject(options: GenerateProjectOptions): Promise<
 
   const projectName = normalizePackageName(basename(directory));
   const files = projectFiles(projectName, options.selection, { examples: true });
+  await mkdir(directory, { recursive: true });
   await writeFiles(directory, files);
 
-  return { directory, files: Object.keys(files).sort(), notices: [] };
+  const rating = options.selection.mode === "features" ? options.selection.rating : undefined;
+  return { directory, files: Object.keys(files).sort(), notices: [], rating };
 }
 
 export async function mergeProject(options: GenerateProjectOptions): Promise<GeneratedProject> {
@@ -83,21 +96,40 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       (feature) => feature === "vitest" || !removed.includes(feature),
     ),
   };
+  const rating = mergeRatingRecords(
+    installed?.rating,
+    selection.mode === "features" ? selection.rating : undefined,
+    recorded.features,
+  );
   const entries = await readdir(directory);
   const tests = { tests: entries.includes("tests") };
   const scripts = mergedScripts(
     { present: present.scripts, earlier, selection, recorded },
     projectScripts(whole, tests),
   );
-  const files = projectFiles(projectName, selection, { examples: false, whole, scripts });
+  const files = projectFiles(projectName, selection, { examples: false, whole, scripts, rating });
   // A workflow from an earlier command gains the new step, and nothing else.
   const command = packageScriptCommand(packageManager, "mutation");
   const addsMutationStep =
     selection.features.includes("mutation-testing") &&
     !selection.features.includes("github-actions") &&
     installed?.features.includes("github-actions") === true;
+  const sections: readonly SectionChange[] = [
+    {
+      path: "README.md",
+      previous: readmeRatingsSection(installed?.rating),
+      next: readmeRatingsSection(rating),
+    },
+    {
+      path: "AGENTS.md",
+      previous: agentInstructionsSection(installed?.rating),
+      next: agentInstructionsSection(rating),
+    },
+  ];
+  const reconciles = reconcileFiles(files, { keepLineEndings: rating !== undefined });
   const changes = await planMerge(directory, {
-    ...reconcileFiles(files),
+    ...reconciles,
+    ...reconcileSections(sections, reconciles),
     "package.json": reconcilePackageJson(files["package.json"] ?? "", { earlier, whole }),
     ...(addsMutationStep
       ? { [ciWorkflow]: (existing: string | undefined) => addMutationStep(existing, command) }
@@ -124,6 +156,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       ),
       (script) => packageScriptCommand(packageManager, script),
     ),
+    rating,
   };
 }
 
@@ -162,10 +195,11 @@ function hidingStrykerConfigs(entries: readonly string[]): readonly string[] {
     );
 }
 
-/** The selection that earlier commands recorded in the project's manifest, if there is one. */
+/** What earlier commands recorded in the project's manifest, if there is one. */
 interface Installed {
   readonly features: readonly FeatureId[];
   readonly packageManager: PackageManager;
+  readonly rating: RatingRecord | undefined;
 }
 
 async function readInstalled(directory: string): Promise<Installed | undefined> {
@@ -178,6 +212,7 @@ async function readInstalled(directory: string): Promise<Installed | undefined> 
   return {
     features: features.filter(isFeatureId),
     packageManager: manifest.packageManager === "bun" ? "bun" : "pnpm",
+    rating: readRatingRecord(manifest),
   };
 }
 
@@ -312,6 +347,7 @@ type Reconcile = (existingContent: string | undefined) => Reconciliation;
 
 function reconcileFiles(
   files: Readonly<Record<string, string>>,
+  options: Parameters<typeof reconcileFile>[3],
 ): Readonly<Record<string, Reconcile>> {
   return Object.fromEntries(
     Object.entries(files).map(([path, generated]): [string, Reconcile] => [
@@ -319,8 +355,46 @@ function reconcileFiles(
       (existing) =>
         existing === undefined
           ? { content: prepareNewFile(path, generated), changed: true, conflicts: [] }
-          : reconcileFile(path, existing, generated),
+          : reconcileFile(path, existing, generated, options),
     ]),
+  );
+}
+
+/** A section that rating records put in a file, as it was and as it should be. */
+interface SectionChange {
+  readonly path: string;
+  readonly previous: string;
+  readonly next: string;
+}
+
+/**
+ * Changes the sections an earlier command wrote. A file this command generates is then reconciled
+ * as usual, and gets the new section with the rest of its block. Any other file only has its
+ * section changed, and is not created.
+ */
+function reconcileSections(
+  sections: readonly SectionChange[],
+  reconciles: Readonly<Record<string, Reconcile>>,
+): Readonly<Record<string, Reconcile>> {
+  return Object.fromEntries(
+    sections
+      .filter(({ previous, next }) => previous !== "" && previous !== next)
+      .map(({ path, previous, next }): [string, Reconcile] => {
+        const reconcile = reconciles[path];
+        return [
+          path,
+          (existing) => {
+            if (existing === undefined) {
+              return reconcile?.(existing) ?? { content: "", changed: false, conflicts: [] };
+            }
+            const content = replaceSection(existing, previous, reconcile === undefined ? next : "");
+            return {
+              ...(reconcile?.(content) ?? { content, conflicts: [] }),
+              changed: true,
+            };
+          },
+        ];
+      }),
   );
 }
 
@@ -411,10 +485,7 @@ async function assertTargetIsEmpty(directory: string): Promise<void> {
       throw new Error(`Target directory is not empty:\n${directory}`);
     }
   } catch (error) {
-    if (isMissingDirectory(error)) {
-      await mkdir(directory, { recursive: true });
-      return;
-    }
+    if (isMissingDirectory(error)) return;
     throw error;
   }
 }

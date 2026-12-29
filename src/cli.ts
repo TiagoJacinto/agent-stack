@@ -18,6 +18,22 @@ import {
   type LinterFeatureId,
   type OptionalFeatureId,
 } from "./catalog.js";
+import {
+  acceptedValues,
+  checkDeclined,
+  isInstruction,
+  parseDeclined,
+  parseRating,
+  ratingDefinitions,
+  ratingNames,
+  ratingRecord,
+  ratingReport,
+  suggestions,
+  type RatingName,
+  type Ratings,
+  type Suggestion,
+  type SuggestionId,
+} from "./ratings.js";
 
 interface CliOptions {
   readonly command: "create" | "merge";
@@ -27,10 +43,16 @@ interface CliOptions {
   readonly features: string | undefined;
   readonly packageManager: string | undefined;
   readonly nonInteractive: boolean;
+  readonly ratings: Ratings;
+  readonly without: readonly SuggestionId[];
 }
 
 interface InputReader {
   readonly ask: (prompt: string) => Promise<string>;
+  /** Asks a rating or suggestion question, which piped input has to reach. */
+  readonly askAboutRatings: (prompt: string) => Promise<string>;
+  /** Whether piped input ended before one of those questions. */
+  readonly endedDuringRatings: () => boolean;
   readonly close: () => void;
 }
 
@@ -38,6 +60,12 @@ async function main(): Promise<void> {
   const options = parseArguments(process.argv.slice(2));
   const preselectedFeatures =
     options.features === undefined ? [] : parseFeatureList(options.features);
+  // Interactively, an unrated rating can still be answered, unless a preset skips the questions.
+  const unasked =
+    options.nonInteractive || options.preset !== undefined
+      ? []
+      : ratingNames.filter((name) => options.ratings[name] === undefined);
+  checkDeclined(options.without, options.ratings, preselectedFeatures, unasked);
   const needsInput =
     !options.nonInteractive &&
     (options.command === "create"
@@ -60,6 +88,8 @@ async function main(): Promise<void> {
       throw new Error("Project directory is required.");
     }
     let selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>;
+    let ratings = options.ratings;
+    let declined: ReadonlySet<SuggestionId> = new Set(options.without);
     if (options.nonInteractive) {
       const requestedSelection = selectNonInteractive(options, preselectedFeatures);
       selection = await confirmSelectionWarnings(input, requestedSelection, true);
@@ -70,12 +100,23 @@ async function main(): Promise<void> {
       if (options.command === "create") {
         await ensureTargetDirectoryIsEmpty(targetDirectory);
       }
-      const requestedSelection =
-        options.preset === undefined
-          ? await promptForFeatures(input, options.packageManager, preselectedFeatures)
-          : selectPreset(options.preset, options.packageManager);
+      let requestedSelection;
+      if (options.preset === undefined) {
+        const chosen = await promptForFeatures(input, options, preselectedFeatures);
+        ({ ratings, declined } = chosen);
+        requestedSelection = chosen.selection;
+      } else {
+        requestedSelection = selectPreset(options.preset, options.packageManager);
+      }
       selection = await confirmSelectionWarnings(input, requestedSelection, false);
     }
+    if (input.endedDuringRatings()) {
+      throw new Error(
+        "The input ended before the project ratings questions were answered. Nothing was written.",
+      );
+    }
+    const rating = ratingRecord(ratings, selection.features, declined);
+    if (selection.mode === "features") selection = { ...selection, rating };
     const result =
       options.command === "create"
         ? await generateProject({ targetDirectory, selection })
@@ -85,6 +126,10 @@ async function main(): Promise<void> {
         ? `the ${capitalize(selection.preset)} preset`
         : "selected features";
 
+    if (rating !== undefined) {
+      const report = ratingReport(rating, result.rating ?? rating, selection.features, declined);
+      stdout.write(`Suggestions from project ratings:\n${report.join("\n")}\n`);
+    }
     stdout.write(
       `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} (${result.files.length} files).\n` +
         result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("") +
@@ -105,6 +150,8 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
   let features: string | undefined;
   let packageManager: string | undefined;
   let nonInteractive = false;
+  let ratings: Ratings = {};
+  let without: readonly SuggestionId[] = [];
 
   for (let index = hasExplicitCommand ? 1 : 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
@@ -112,7 +159,9 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
       nonInteractive = true;
       continue;
     }
-    const option = argument?.match(/^--(name|preset|features|package-manager)(?:=(.*))?$/);
+    const option = argument?.match(
+      /^--(name|preset|features|package-manager|without|danger|complexity|vagueness|exposure)(?:=(.*))?$/,
+    );
     if (option !== null && option !== undefined) {
       const optionName = option[1];
       const inlineValue = option[2];
@@ -125,6 +174,13 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
       if (optionName === "preset") preset = value;
       if (optionName === "features") features = value;
       if (optionName === "package-manager") packageManager = value;
+      if (optionName === "without") {
+        without = [...new Set([...without, ...parseDeclined(value)])];
+      }
+      const rating = ratingNames.find((candidate) => candidate === optionName);
+      if (rating !== undefined) {
+        ratings = { ...ratings, [rating]: parseRating(value, `--${rating}`) };
+      }
       continue;
     }
     if (argument?.startsWith("-")) {
@@ -152,7 +208,22 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
   if (preset !== undefined && features !== undefined) {
     throw new Error("--preset and --features cannot be combined.");
   }
-  return { command, targetDirectory, name, preset, features, packageManager, nonInteractive };
+  if (preset !== undefined && (Object.keys(ratings).length > 0 || without.length > 0)) {
+    throw new Error(
+      "--preset and rating options (--danger, --complexity, --vagueness, --exposure, --without) cannot be combined.",
+    );
+  }
+  return {
+    command,
+    targetDirectory,
+    name,
+    preset,
+    features,
+    packageManager,
+    nonInteractive,
+    ratings,
+    without,
+  };
 }
 
 function validateProjectName(name: string): void {
@@ -182,16 +253,34 @@ function selectNonInteractive(
   const packageManager = selectPackageManager(options.packageManager);
   if (options.preset !== undefined) return selectPreset(options.preset, packageManager);
 
-  if (options.features === undefined) {
-    throw new Error("A preset or explicit feature selection is required in non-interactive mode.");
+  if (options.features === undefined && Object.keys(options.ratings).length === 0) {
+    throw new Error(
+      "A preset or explicit feature selection is required in non-interactive mode. A rating also selects features.",
+    );
   }
-  const requested = [...requestedFeatures];
+  const requested = withSuggestions(
+    requestedFeatures,
+    suggestions(options.ratings),
+    new Set(options.without),
+  );
   const selection = createFeatureSelection(requested, packageManager);
   if (requested.includes("ultracite") && !hasSelectedLinter(requested)) {
     const withDefaultBackend = createFeatureSelection([...requested, "oxlint"], packageManager);
     return { ...withDefaultBackend, requested: selection.requested };
   }
   return selection;
+}
+
+/** Accepted instructions live in AGENTS.md, which the agent-context feature generates. */
+function withSuggestions(
+  requested: readonly OptionalFeatureId[],
+  suggested: readonly Suggestion[],
+  declined: ReadonlySet<SuggestionId>,
+): OptionalFeatureId[] {
+  const accepted = suggested.map(({ id }) => id).filter((id) => !declined.has(id));
+  return [
+    ...new Set([...requested, ...accepted.map((id) => (isInstruction(id) ? "agent-context" : id))]),
+  ];
 }
 
 function selectPackageManager(value?: string): PackageManager {
@@ -208,27 +297,80 @@ function capitalize(value: string): string {
 
 async function promptForFeatures(
   input: InputReader,
-  packageManagerValue?: string,
-  preselectedFeatures: readonly OptionalFeatureId[] = [],
+  options: CliOptions,
+  preselectedFeatures: readonly OptionalFeatureId[],
 ) {
   const packageManager =
-    packageManagerValue === undefined
+    options.packageManager === undefined
       ? await promptForPackageManager(input)
-      : selectPackageManager(packageManagerValue);
+      : selectPackageManager(options.packageManager);
+  const ratings = await promptForRatings(input, options.ratings);
+  checkDeclined(options.without, ratings, preselectedFeatures);
+  const suggested = suggestions(ratings);
+  const declined = new Set(options.without);
   stdout.write("Select optional features. Type y to include each feature.\n");
   const requested = [...new Set(preselectedFeatures)];
   const selected = createFeatureSelection(requested, packageManager).features.filter(
     (feature): feature is OptionalFeatureId => featureCatalog.some(({ id }) => id === feature),
   );
   for (const feature of featureCatalog.filter(({ parent }) => parent === null)) {
-    await promptForFeature(feature, { input, selected, requested, depth: 0 });
+    await promptForFeature(feature, { input, selected, requested, suggested, declined, depth: 0 });
   }
   if (selected.includes("ultracite") && !hasSelectedLinter(selected)) {
     const backend = await promptForUltraciteBackend(input);
     selected.push(backend);
     requested.push(backend);
   }
-  return createFeatureSelection(requested, packageManager);
+  for (const suggestion of suggested) {
+    if (isInstruction(suggestion.id) && !declined.has(suggestion.id)) {
+      const accepted = await confirmSuggestion(input, suggestion.id, suggestion);
+      if (!accepted) declined.add(suggestion.id);
+    }
+  }
+  const selection = createFeatureSelection(
+    withSuggestions(requested, suggested, declined),
+    packageManager,
+  );
+  return { selection, ratings, declined };
+}
+
+async function promptForRatings(input: InputReader, given: Ratings): Promise<Ratings> {
+  let ratings = given;
+  for (const name of ratingNames.filter((candidate) => given[candidate] === undefined)) {
+    const value = await promptForRating(input, name);
+    if (value !== undefined) ratings = { ...ratings, [name]: value };
+  }
+  return ratings;
+}
+
+async function promptForRating(input: InputReader, name: RatingName): Promise<number | undefined> {
+  const { question, anchors } = ratingDefinitions[name];
+  stdout.write(
+    `${question}\n${anchors.map(([value, anchor]) => `  ${value} - ${anchor}`).join("\n")}\n`,
+  );
+  for (;;) {
+    const response = (await input.askAboutRatings(`${name} (${acceptedValues}) [skip]: `)).trim();
+    if (/^(|skip|no?)$/i.test(response)) return undefined;
+    try {
+      return parseRating(response, name);
+    } catch (error) {
+      stdout.write(`\n${(error as Error).message}\n`);
+    }
+  }
+}
+
+async function confirmSuggestion(
+  input: InputReader,
+  label: string,
+  { rating, value }: Suggestion,
+  indent = "",
+): Promise<boolean> {
+  const response = (
+    await input.askAboutRatings(
+      `${indent}Include ${label}? (suggested by ${rating} ${value}) [Y/n]: `,
+    )
+  ).trim();
+  return !/^no?$/i.test(response);
 }
 
 function parseFeatureList(value: string): OptionalFeatureId[] {
@@ -276,6 +418,8 @@ interface FeaturePromptState {
   readonly input: InputReader;
   readonly selected: OptionalFeatureId[];
   readonly requested: OptionalFeatureId[];
+  readonly suggested: readonly Suggestion[];
+  readonly declined: Set<SuggestionId>;
   readonly depth: number;
 }
 
@@ -290,10 +434,16 @@ async function promptForFeature(
     return;
   }
 
-  const response = (
-    await state.input.ask(`${"  ".repeat(state.depth)}Include ${feature.label}? [y/N]: `)
-  ).trim();
-  if (!/^y(es)?$/i.test(response)) return;
+  if (state.declined.has(feature.id)) return;
+  const indent = "  ".repeat(state.depth);
+  const suggestion = state.suggested.find(({ id }) => id === feature.id);
+  if (suggestion === undefined) {
+    const response = (await state.input.ask(`${indent}Include ${feature.label}? [y/N]: `)).trim();
+    if (!/^y(es)?$/i.test(response)) return;
+  } else if (!(await confirmSuggestion(state.input, feature.label, suggestion, indent))) {
+    state.declined.add(feature.id);
+    return;
+  }
 
   state.selected.push(feature.id);
   state.requested.push(feature.id);
@@ -331,25 +481,39 @@ async function createInputReader(needsInput: boolean): Promise<InputReader> {
   if (!needsInput) {
     return {
       ask: async () => "",
+      askAboutRatings: async () => "",
+      endedDuringRatings: () => false,
       close: () => undefined,
     };
   }
 
   if (stdin.isTTY) {
     const terminal = createInterface({ input: stdin, output: stdout });
+    const ask = (prompt: string) => terminal.question(prompt);
     return {
-      ask: (prompt) => terminal.question(prompt),
+      ask,
+      askAboutRatings: ask,
+      endedDuringRatings: () => false,
       close: () => terminal.close(),
     };
   }
 
   const lines = (await readPipedInput()).split(/\r?\n/);
+  // A final newline ends the last answer. It is not another, blank one.
+  if (lines.at(-1) === "") lines.pop();
   let index = 0;
+  let endedDuringRatings = false;
+  const ask = async (prompt: string) => {
+    stdout.write(prompt);
+    return lines[index++] ?? "";
+  };
   return {
-    ask: async (prompt) => {
-      stdout.write(prompt);
-      return lines[index++] ?? "";
+    ask,
+    askAboutRatings: (prompt) => {
+      if (index >= lines.length) endedDuringRatings = true;
+      return ask(prompt);
     },
+    endedDuringRatings: () => endedDuringRatings,
     close: () => undefined,
   };
 }

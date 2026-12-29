@@ -1,3 +1,5 @@
+import type { RatingRecord } from "./ratings.js";
+
 export const presets = ["minimum", "low", "medium", "high", "maximum"] as const;
 
 export type Preset = (typeof presets)[number];
@@ -90,6 +92,8 @@ export interface PresetFeatureSelection {
 export interface CustomFeatureSelection {
   readonly mode: "features";
   readonly packageManager: PackageManager;
+  /** Present only when the project was rated. */
+  readonly rating?: RatingRecord | undefined;
   readonly requested: readonly OptionalFeatureId[];
   readonly features: readonly FeatureId[];
   readonly omitted: readonly OptionalFeatureId[];

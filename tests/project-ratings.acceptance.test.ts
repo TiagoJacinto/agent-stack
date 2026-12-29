@@ -10,13 +10,30 @@ import { expect } from "vitest";
 import minimumPresetFiles from "./fixtures/minimum-preset-files.json" with { type: "json" };
 
 // Names these scenarios fix for the implementation:
+//   options     --danger, --complexity, --vagueness, --exposure (0-10 or none, low, medium, high, max)
+//               --without <comma-separated features> declines suggestions
+//   manifest    ratings: { danger: 8 }, suggestions: [{ id, rating, value, accepted }]
 //   starters    the modules imported or replaced in `mistakes` below
+// Suggestions that are agent instructions rather than features appear in AGENTS.md under their own name.
 const feature = await loadFeature("features/project-ratings.feature");
 const executeFile = promisify(execFile);
 
 type Result = { code: number | null; stdout: string; stderr: string };
+type Suggestion = { id: string; rating: string; value: number; accepted: boolean };
+type Manifest = {
+  features: string[];
+  ratings?: Record<string, number>;
+  suggestions?: Suggestion[];
+};
 type Mistake = { file: string; content: string };
 
+const instructions = [
+  "independent review",
+  "example scenarios",
+  "human checkpoint",
+  "hostile-input tests",
+];
+const levels: Record<string, number> = { none: 0, low: 2.5, medium: 5, high: 7.5, max: 10 };
 const pnpm = ["exec", "--yes", "pnpm@10.11.0", "--"];
 
 const mistakes: Record<string, Mistake> = {
@@ -125,6 +142,42 @@ async function script(project: string, args: readonly string[]): Promise<Result>
   }
 }
 
+const readManifest = async (project: string): Promise<Manifest> =>
+  JSON.parse(await readFile(join(project, ".agent-stack/manifest.json"), "utf8"));
+
+const names = (list: string): string[] =>
+  list
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "none");
+
+async function includes(project: string, name: string): Promise<boolean> {
+  if (!instructions.includes(name)) return (await readManifest(project)).features.includes(name);
+  if (!(await readdir(project)).includes("AGENTS.md")) return false;
+  return (await readFile(join(project, "AGENTS.md"), "utf8")).toLowerCase().includes(name);
+}
+
+const promptsIn = (stdout: string): string[] =>
+  [...stdout.matchAll(/[^\n:\]]*\[[^\]\n]*\]: /g)].map(([prompt]) => prompt.trim());
+
+// The CLI reads piped answers in order, so replay until every prompt has the answer chosen for it.
+// This keeps the scenarios independent of where the rating questions appear.
+async function converse(
+  workspace: string,
+  name: string,
+  answer: (prompt: string) => string,
+  attempt = 0,
+  answers: readonly string[] = [],
+): Promise<{ result: Result; project: string }> {
+  const cwd = await mkdtemp(join(workspace, "run-"));
+  const result = await run(["--name", name], cwd, `${answers.join("\n")}\n`);
+  const next = promptsIn(result.stdout).map(answer);
+  if (attempt >= 8 || JSON.stringify(next) === JSON.stringify(answers)) {
+    return { result, project: join(cwd, name) };
+  }
+  return converse(workspace, name, answer, attempt + 1, next);
+}
+
 describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, AfterEachScenario }) => {
   let workspace: string;
   let project: string;
@@ -190,6 +243,170 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
     And('the "mutation" script fails when the mutation score is below 60', async () => {
       expect(await readFile(join(project, "stryker.config.mjs"), "utf8")).toMatch(/break: 60\b/);
     });
+  });
+
+  ScenarioOutline("Suggest checks from one rating", ({ Given, When, Then, And }, example) => {
+    Given("an empty workspace for a new project", emptyWorkspace);
+    When(
+      'I create "rated-project" non-interactively with "<rating>" set to "<value>"',
+      async () => {
+        await create("rated-project", `--${example.rating}`, example.value);
+        created();
+      },
+    );
+    Then('the generated project includes "<included>"', async () => {
+      const wanted = names(example.included);
+      const present = await Promise.all(wanted.map((name) => includes(project, name)));
+      expect(wanted.filter((_, index) => !present[index])).toEqual([]);
+    });
+    And('the generated project does not include "<not included>"', async () => {
+      const unwanted = names(example["not included"]);
+      const present = await Promise.all(unwanted.map((name) => includes(project, name)));
+      expect(unwanted.filter((_, index) => present[index])).toEqual([]);
+    });
+    And('the command explains each suggestion by naming "<rating>" and its value', async () => {
+      const value = levels[example.value] ?? Number(example.value);
+      const lines = result.stdout.split("\n");
+      const explained = names(example.included).filter((name) =>
+        lines.some((line) => line.includes(name) && line.includes(`${example.rating} ${value}`)),
+      );
+      expect(explained).toEqual(names(example.included));
+    });
+  });
+
+  Scenario("Keep ratings separate", ({ Given, When, Then, And }) => {
+    Given("an empty workspace for a new project", emptyWorkspace);
+    When(
+      'I create "separate-ratings" non-interactively with danger 2 and vagueness 9',
+      async () => {
+        await create("separate-ratings", "--danger", "2", "--vagueness", "9");
+        created();
+      },
+    );
+    Then("the project manifest records danger 2 and vagueness 9 as separate ratings", async () => {
+      expect((await readManifest(project)).ratings).toEqual({ danger: 2, vagueness: 9 });
+    });
+    And("the project manifest records which rating suggested each check", async () => {
+      expect((await readManifest(project)).suggestions).toEqual([
+        { id: "example scenarios", rating: "vagueness", value: 9, accepted: true },
+        { id: "human checkpoint", rating: "vagueness", value: 9, accepted: true },
+      ]);
+    });
+    And("neither the command output nor the project contains a combined score", async () => {
+      const written = await Promise.all(
+        [".agent-stack/manifest.json", "README.md", "AGENTS.md"].map((file) =>
+          readFile(join(project, file), "utf8"),
+        ),
+      );
+      expect([result.stdout, ...written].join("\n")).not.toMatch(
+        /\b(score|combined rating|overall rating|total risk)\b/i,
+      );
+    });
+  });
+
+  Scenario("Decline a suggested check without prompts", ({ Given, When, Then, And }) => {
+    Given("an empty workspace for a new project", emptyWorkspace);
+    When(
+      'I create "declined-check" non-interactively with danger 8 and without "mutation-testing"',
+      async () => {
+        await create("declined-check", "--danger", "8", "--without", "mutation-testing");
+        created();
+      },
+    );
+    Then('the generated project does not include "mutation-testing"', async () => {
+      expect((await readManifest(project)).features).not.toContain("mutation-testing");
+    });
+    And('the project manifest records "mutation-testing" as a declined suggestion', async () => {
+      expect((await readManifest(project)).suggestions).toContainEqual({
+        id: "mutation-testing",
+        rating: "danger",
+        value: 8,
+        accepted: false,
+      });
+    });
+  });
+
+  Scenario("Answer the optional ratings interactively", ({ Given, When, Then, And }) => {
+    const rateComplexity = (prompt: string): string => (/^complexity\b/i.test(prompt) ? "5" : "");
+    Given("an empty workspace for a new project", emptyWorkspace);
+    When('I start creating "interactive-ratings" without a preset', async () => {
+      ({ result, project } = await converse(workspace, "interactive-ratings", () => ""));
+      created();
+    });
+    Then("the command offers the rating questions and lets me skip all of them", async () => {
+      const prompts = promptsIn(result.stdout).join("\n");
+      expect(prompts).toMatch(/danger[^\n]*skip/i);
+      expect(prompts).toMatch(/complexity[^\n]*skip/i);
+      expect(prompts).toMatch(/vagueness[^\n]*skip/i);
+      expect(prompts).toMatch(/exposure[^\n]*skip/i);
+      expect(await readManifest(project)).not.toHaveProperty("ratings");
+    });
+    When("I rate complexity 5 and skip the other ratings", async () => {
+      ({ result, project } = await converse(workspace, "interactive-ratings", rateComplexity));
+      created();
+    });
+    Then('"property-testing" is offered as selected, with its reason', async () => {
+      expect(result.stdout).toMatch(/Include Property-based testing\?[^\n]*\[Y\/n\]/);
+      expect(result.stdout).toContain("complexity 5");
+      expect((await readManifest(project)).features).toContain("property-testing");
+    });
+    And("I can turn it off before the project is generated", async () => {
+      ({ result, project } = await converse(workspace, "interactive-ratings", (prompt) =>
+        prompt.includes("Property-based testing") ? "n" : rateComplexity(prompt),
+      ));
+      created();
+      expect((await readManifest(project)).features).not.toContain("property-testing");
+    });
+  });
+
+  Scenario("Skip every rating", ({ Given, When, Then, And }) => {
+    Given("an empty workspace for a new project", emptyWorkspace);
+    When('I start creating "unrated-project" without a preset and skip the ratings', async () => {
+      ({ result, project } = await converse(workspace, "unrated-project", () => ""));
+      created();
+    });
+    Then("the feature chooser starts with nothing selected", () => {
+      expect(result.stdout).toMatch(/danger[^\n]*skip/i);
+      expect(result.stdout).not.toContain("[Y/n]");
+    });
+    And("the project manifest contains no ratings", async () => {
+      expect(await readManifest(project)).not.toHaveProperty("ratings");
+    });
+  });
+
+  ScenarioOutline(
+    "Reject an invalid rating before writing files",
+    ({ Given, When, Then, And }, example) => {
+      Given("an empty workspace for a new project", emptyWorkspace);
+      When(
+        'I create "invalid-rating" non-interactively with "<rating>" set to "<value>"',
+        async () => {
+          await create("invalid-rating", `--${example.rating}=${example.value}`);
+        },
+      );
+      Then('the command fails and names "<rating>" and its allowed values', () => {
+        expect(result.code).not.toBe(0);
+        expect(result.stderr).toContain(example.rating);
+        expect(result.stderr).toMatch(/none, low, medium, high, max/);
+        expect(result.stderr).toMatch(/0 to 10/);
+      });
+      And("no project files are written", emptyWorkspace);
+    },
+  );
+
+  Scenario("Reject combining a preset with ratings", ({ Given, When, Then, And }) => {
+    Given("an empty workspace for a new project", emptyWorkspace);
+    When(
+      'I create "mixed-project" non-interactively with the Minimum preset and danger 8',
+      async () => {
+        await create("mixed-project", "--preset", "minimum", "--danger", "8");
+      },
+    );
+    Then("the command fails because presets and ratings cannot be combined", () => {
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toMatch(/preset.*rating.*cannot be combined/i);
+    });
+    And("no project files are written", emptyWorkspace);
   });
 
   Scenario("Leave the Minimum preset unchanged", ({ Given, When, Then }) => {

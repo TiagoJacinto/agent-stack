@@ -6,6 +6,7 @@
       "name": "@tiagojacinto/create-agent-stack",
       "dependencies": {
         "@babel/parser": "^7.29.21",
+        "@tiagojacinto/risk-rating": "^0.3.0",
         "semver": "^7.8.6",
       },
       "devDependencies": {
@@ -191,6 +192,8 @@
     "@rollup/rollup-win32-x64-gnu": ["@rollup/rollup-win32-x64-gnu@4.63.1", "", { "os": "win32", "cpu": "x64" }, "sha512-RgroPfMmKlD1RzSDxvwgcPiy2HNQKoYV7OmwIXDsk73uKW5t6B/V8KIy27SMv/FNXFo/oSBtWc9J0X7t91ezZg=="],
 
     "@rollup/rollup-win32-x64-msvc": ["@rollup/rollup-win32-x64-msvc@4.63.1", "", { "os": "win32", "cpu": "x64" }, "sha512-at8QVep6S3h5Y6gSbdGU06bRY5WJkf6WUduM9YtvYMbYhB1MOFfUgc6kehitQXzOtMSaT70q7f9ydPhpqu821w=="],
+
+    "@tiagojacinto/risk-rating": ["@tiagojacinto/risk-rating@0.3.0", "", {}, "sha512-POivnQYHRKx55TbbxkKC4oCXfjm8zhZ6nAK85JyapSM/ORdNeHnYcWwPTQhnPtSrry8c7VW9j2N/pdgU03OdZQ=="],
 
     "@ts-morph/common": ["@ts-morph/common@0.29.0", "", { "dependencies": { "minimatch": "^10.0.1", "path-browserify": "^1.0.1", "tinyglobby": "^0.2.14" } }, "sha512-35oUmphHbJvQ/+UTwFNme/t2p3FoKiGJ5auTjjpNTop2dyREspirjMy82PLSC1pnDJ8ah1GU98hwpVt64YXQsg=="],
 
