@@ -75,7 +75,7 @@ export function reconcileFile(
 }
 
 function exportsMatchError(content: string): boolean {
-  const code = removeComments(content);
+  const code = maskCode(content);
   return (
     /\bexport\s+(?:(?:async\s+)?function\s+|(?:const|let|var)\s+)matchError\b/.test(code) ||
     /\bexport\s*\{(?:[^}]*[\s,])?matchError\s*[,}]/.test(code)
@@ -345,14 +345,23 @@ function mergeMarkdown(existingContent: string, generatedContent: string): strin
 }
 
 function mergeOxlintConfig(existingContent: string, generatedContent: string): Reconciliation {
-  const imports = mergeImports(existingContent, generatedContent, "oxlint.config.ts");
-  if (imports.conflicts.length > 0) {
-    return { content: existingContent, changed: false, conflicts: imports.conflicts };
-  }
+  const conflict = (conflicts: readonly string[]): Reconciliation => ({
+    content: existingContent,
+    changed: false,
+    conflicts,
+  });
+  const usesDefineConfig = /\bdefineConfig\s*\(/.test(maskCode(existingContent));
+  const imports = mergeImports(
+    existingContent,
+    importStatements(generatedContent).filter(
+      ({ source }) => usesDefineConfig || source !== "oxlint",
+    ),
+    "oxlint.config.ts",
+  );
+  if (imports.conflicts.length > 0) return conflict(imports.conflicts);
   let merged = imports.content;
-  if (!existingContent.includes("defineConfig(")) {
-    merged = merged.replace(/^import \{ defineConfig \} from "oxlint";\n?/m, "");
-  }
+  if (configObjectOpen(merged) < 0) return conflict(["oxlint.config.ts"]);
+
   const generatedExtends = arrayEntries(generatedContent, "extends").map((entry) =>
     resolveImportedIdentifier(entry, generatedContent, merged),
   );
@@ -364,61 +373,25 @@ function mergeOxlintConfig(existingContent: string, generatedContent: string): R
       configObjectOpen(merged),
       "oxlint.config.ts.extends",
     );
-    if (result.conflicts.length > 0) {
-      return { content: existingContent, changed: false, conflicts: result.conflicts };
-    }
+    if (result.conflicts.length > 0) return conflict(result.conflicts);
     merged = result.content;
   }
 
   const generatedPlugins = pluginEntries(generatedContent);
   if (generatedPlugins.length > 0) {
     const plugins = mergePlugins(merged, generatedPlugins);
-    if (plugins.conflicts.length > 0) {
-      return { content: existingContent, changed: false, conflicts: plugins.conflicts };
-    }
+    if (plugins.conflicts.length > 0) return conflict(plugins.conflicts);
     merged = plugins.content;
   }
 
   const generatedIgnorePatterns = propertyLine(generatedContent, "ignorePatterns");
-  if (
-    generatedIgnorePatterns !== undefined &&
-    topLevelProperty(merged, configObjectOpen(merged), "ignorePatterns") === undefined
-  ) {
+  if (generatedIgnorePatterns !== undefined && !hasProperty(merged, "ignorePatterns")) {
     merged = insertConfigProperty(merged, generatedIgnorePatterns);
-  }
-
-  if (!hasConfigObject(merged)) {
-    return { content: existingContent, changed: false, conflicts: ["oxlint.config.ts"] };
-  }
-
-  const generatedOverrides = topLevelProperty(
-    generatedContent,
-    configObjectOpen(generatedContent),
-    "overrides",
-  );
-  if (generatedOverrides !== undefined) {
-    const path = "oxlint.config.ts.overrides";
-    const overrides =
-      lookupProperty(merged, configObjectOpen(merged), "overrides").kind === "unknown"
-        ? { content: merged, conflicts: [path] }
-        : mergeArrayProperty(
-            merged,
-            "overrides",
-            arrayValueEntries(generatedOverrides.value.trim()),
-            configObjectOpen(merged),
-            path,
-          );
-    if (overrides.conflicts.length > 0) {
-      return { content: existingContent, changed: false, conflicts: overrides.conflicts };
-    }
-    merged = overrides.content;
   }
 
   if (propertyObjectOpen(generatedContent, "options") !== undefined) {
     const typeAware = mergeTypeAware(merged);
-    if (typeAware.conflicts.length > 0) {
-      return { content: existingContent, changed: false, conflicts: typeAware.conflicts };
-    }
+    if (typeAware.conflicts.length > 0) return conflict(typeAware.conflicts);
     merged = typeAware.content;
   }
   return reconciled(merged);
@@ -433,17 +406,17 @@ function mergeTypeAware(content: string): Reconciliation {
   const options = lookupProperty(content, configObjectOpen(content), "options");
   if (options.kind === "unknown") return conflict("options");
   if (options.kind === "absent") {
-    return reconciled(insertConfigProperty(content, "options: { typeAware: true },"));
+    return reconciled(insertConfigProperty(content, "options: { typeAware: true }"));
   }
 
-  const objectOpen = objectValueOpen(content, options.location);
+  const objectOpen = literalOpen(content, options.location, "{");
   if (objectOpen === undefined) return conflict("options");
 
   const typeAware = lookupProperty(content, objectOpen, "typeAware");
   if (typeAware.kind === "absent") {
-    return reconciled(insertPropertyAt(content, objectOpen, "typeAware: true"));
+    return reconciled(appendMembers(content, objectOpen, ["typeAware: true"]));
   }
-  return typeAware.kind === "literal" && typeAware.location.value.trim() === "true"
+  return typeAware.kind === "literal" && typeAware.location.value === "true"
     ? { content, changed: false, conflicts: [] }
     : conflict("options.typeAware");
 }
@@ -461,21 +434,12 @@ function mergeThresholds(content: string): Reconciliation {
   // The whole generated line, `break` included, is added with the other missing properties.
   if (thresholds.kind === "absent") return unchanged;
 
-  const objectOpen = objectValueOpen(content, thresholds.location);
+  const objectOpen = literalOpen(content, thresholds.location, "{");
   if (objectOpen === undefined) return conflict("thresholds");
 
   const minimum = lookupProperty(content, objectOpen, "break");
   if (minimum.kind === "absent") {
-    const objectClose = matchingDelimiter(content, objectOpen, "{", "}");
-    const body = content.slice(objectOpen + 1, objectClose).trim();
-    if (body.includes("\n")) {
-      return reconciled(insertPropertyAt(content, objectOpen, "break: 60"));
-    }
-    // A one-line object stays on one line, as a formatter would leave it.
-    const object = ["break: 60", body].filter(Boolean).join(", ");
-    return reconciled(
-      `${content.slice(0, objectOpen)}{ ${object} }${content.slice(objectClose + 1)}`,
-    );
+    return reconciled(prependProperty(content, objectOpen, "break: 60"));
   }
   return minimum.kind === "literal" && Number(minimum.location.value) >= 60
     ? unchanged
@@ -483,15 +447,15 @@ function mergeThresholds(content: string): Reconciliation {
 }
 
 function mergeEslintConfig(existingContent: string, generatedContent: string): Reconciliation {
-  const generatedImports = importLines(generatedContent);
+  const generatedImports = importStatements(generatedContent);
   if (generatedImports.length === 0)
     return { content: existingContent, changed: false, conflicts: [] };
 
-  const imports = mergeImports(existingContent, generatedContent, "eslint.config.mjs");
+  const imports = mergeImports(existingContent, generatedImports, "eslint.config.mjs");
   if (imports.conflicts.length > 0) {
     return { content: existingContent, changed: false, conflicts: imports.conflicts };
   }
-  let merged = imports.content;
+  const merged = imports.content;
 
   const exportExpression = defaultExportExpression(merged);
   if (exportExpression === undefined) {
@@ -503,41 +467,36 @@ function mergeEslintConfig(existingContent: string, generatedContent: string): R
   }
 
   const expression = exportExpression.expression;
-  const coreLocals = importLines(merged)
-    .flatMap((line) => importBindings(line))
+  const coreLocals = importStatements(merged)
+    .flatMap(({ bindings }) => bindings)
     .filter((binding) => binding.source === "ultracite/eslint/core")
     .map((binding) => binding.local);
   if (
     coreLocals.some(
       (local) =>
         expression.trim() === local ||
-        (expression.startsWith("[") &&
-          arrayValueEntries(expression).some((entry) => entry.trim() === local)),
+        (expression.startsWith("[") && arrayItems(expression, 0).includes(local)),
     )
   ) {
     return reconciled(merged);
   }
   const coreLocal = coreLocals[0] ?? "core";
-  let replacement: string;
   if (expression.startsWith("[")) {
-    const existingEntries = arrayValueEntries(expression);
-    const additions = [coreLocal];
-    const mergedValue = hasArrayComment(expression)
-      ? appendArrayEntriesPreservingComments(expression, additions)
-      : `[${[...existingEntries, ...additions].join(", ")}]`;
-    replacement = mergedValue;
-  } else {
-    replacement = `[${expression}, ${coreLocal}]`;
+    return reconciled(appendMembers(merged, exportExpression.start, [coreLocal]));
   }
-  merged =
+  return reconciled(
     merged.slice(0, exportExpression.start) +
-    `export default ${replacement};` +
-    merged.slice(exportExpression.end);
-  return reconciled(merged);
+      `[${expression}, ${coreLocal}]` +
+      merged.slice(exportExpression.end),
+  );
 }
 
 function mergeVitestConfig(existingContent: string, generatedContent: string): Reconciliation {
-  const imports = mergeImports(existingContent, generatedContent, "vitest.config.ts");
+  const imports = mergeImports(
+    existingContent,
+    importStatements(generatedContent),
+    "vitest.config.ts",
+  );
   if (imports.conflicts.length > 0) {
     return { content: existingContent, changed: false, conflicts: imports.conflicts };
   }
@@ -575,7 +534,11 @@ function mergeVitestConfig(existingContent: string, generatedContent: string): R
 }
 
 function mergeObjectConfig(existingContent: string, generatedContent: string): Reconciliation {
-  const imports = mergeImports(existingContent, generatedContent, "stryker.config.mjs");
+  const imports = mergeImports(
+    existingContent,
+    importStatements(generatedContent),
+    "stryker.config.mjs",
+  );
   if (imports.conflicts.length > 0) {
     return { content: existingContent, changed: false, conflicts: imports.conflicts };
   }
@@ -610,7 +573,7 @@ function mergeObjectConfig(existingContent: string, generatedContent: string): R
   for (const line of generatedContent.split("\n")) {
     const match = /^\s{2}([A-Za-z][\w]*):\s*(.+),?$/.exec(line);
     if (match !== null && !hasProperty(merged, match[1] ?? "")) {
-      merged = insertConfigProperty(merged, line.trimEnd());
+      merged = insertConfigProperty(merged, line);
     }
   }
   if (conflicts.length > 0) {
@@ -1100,131 +1063,120 @@ function appendYamlBlock(lines: readonly string[], block: string): string[] {
   return result;
 }
 
-type ImportBinding = { readonly local: string; readonly source: string };
+type ImportBinding = {
+  readonly local: string;
+  /** The exported name, `default`, or `*` for the whole module. */
+  readonly imported: string;
+  readonly source: string;
+  readonly typeOnly: boolean;
+};
+
+type ImportStatement = {
+  readonly text: string;
+  readonly source: string;
+  readonly bindings: readonly ImportBinding[];
+};
 
 /** Whether the module declares `name` itself, so that importing it would declare it twice. */
 function declaresName(content: string, name: string): boolean {
+  const code = maskCode(content);
+  const topLevel = maskNested(code);
   const identifier = `${escapeRegExp(name)}(?![\\w$])`;
-  const topLevel = [...codeCharacters(content, 0, content.length)]
-    .filter(({ depth }) => depth === 0)
-    .map(({ character }) => character)
-    .join("");
   return (
-    new RegExp(`\\b(?:const|let|var|function|class|enum)\\s+${identifier}`).test(topLevel) ||
     new RegExp(
-      `^(?:export\\s+)?(?:const|let|var)\\s*[{[][^=]*(?<![\\w$])${identifier}[^=]*=`,
-      "m",
-    ).test(removeComments(content))
+      `\\b(?:function\\s*\\*\\s*|(?:function|class|enum|interface|type|namespace)\\s+)${identifier}`,
+    ).test(topLevel) ||
+    [...topLevel.matchAll(/(?<![\w$.])(?:const|let|var)(?![\w$])/g)].some((keyword) => {
+      const start = keyword.index + keyword[0].length;
+      const length = topLevel
+        .slice(start)
+        .search(/;|\n\s*(?:const|let|var|function|class|import|export)(?![\w$])/);
+      return boundNames(code.slice(start, length < 0 ? undefined : start + length)).includes(name);
+    })
   );
+}
+
+/** The names that comma-separated declarators, or the members of a pattern, bring into scope. */
+function boundNames(code: string, insideObject = false): readonly string[] {
+  return members(code, 0, code.length).flatMap(({ start, end }) => {
+    const member = code.slice(start, end).replace(/^\.\.\.\s*/, "");
+    const defaultStart = maskNested(member).indexOf("=");
+    const binding = defaultStart < 0 ? member : member.slice(0, defaultStart);
+    const keyEnd = insideObject ? maskNested(binding).indexOf(":") : -1;
+    const target = binding.slice(keyEnd + 1).trimStart();
+    if (target.startsWith("{") || target.startsWith("[")) {
+      return boundNames(target.slice(1, closingIndex(target, 0)), target.startsWith("{"));
+    }
+    const name = /^[A-Za-z_$][\w$]*(?=\s*(?:[:!]|$)|[^\S\n]*\n)/.exec(target)?.[0];
+    return name === undefined ? [] : [name];
+  });
 }
 
 function mergeImports(
   existingContent: string,
-  generatedContent: string,
+  generatedImports: readonly ImportStatement[],
   artifact: string,
 ): { readonly content: string; readonly conflicts: readonly string[] } {
-  const existingImportBindings = importLines(existingContent).flatMap((line) =>
-    importBindings(line),
-  );
-  const existingBindings = new Map(
-    existingImportBindings.map((binding) => [binding.local, binding.source] as const),
-  );
-  const existingSources = new Set(existingImportBindings.map((binding) => binding.source));
-  const missing: string[] = [];
-  const conflicts: string[] = [];
-  for (const line of importLines(generatedContent)) {
-    const bindings = importBindings(line);
-    for (const binding of bindings) {
-      const existingSource = existingBindings.get(binding.local);
-      if (existingSource !== undefined && existingSource !== binding.source) {
-        conflicts.push(`${artifact}:import ${binding.local}`);
-      }
-    }
-    if (
-      bindings.length === 0 ||
-      !bindings.every(
-        (binding) =>
-          existingBindings.get(binding.local) === binding.source ||
-          existingSources.has(binding.source),
-      )
-    ) {
-      if (!existingContent.includes(line)) {
-        missing.push(line);
-        conflicts.push(
-          ...bindings
-            .filter(
-              ({ local }) => !existingBindings.has(local) && declaresName(existingContent, local),
-            )
-            .map(({ local }) => `${artifact}:import ${local}`),
-        );
-      }
-    }
-  }
+  const existing = importStatements(existingContent).flatMap(({ bindings }) => bindings);
+  const provided = (wanted: ImportBinding): boolean =>
+    existing.some(
+      (binding) =>
+        binding.source === wanted.source &&
+        (wanted.imported !== "default" || (binding.imported === "default" && !binding.typeOnly)),
+    );
+  const missing = generatedImports.filter(({ bindings }) => !bindings.every(provided));
+  const collides = ({ local, source }: ImportBinding): boolean =>
+    existing.some((binding) => binding.local === local && binding.source !== source);
+  const redeclares = ({ local }: ImportBinding): boolean =>
+    existing.some((binding) => binding.local === local) || declaresName(existingContent, local);
+  const conflicts = [
+    ...generatedImports.flatMap(({ bindings }) => bindings.filter(collides)),
+    ...missing.flatMap(({ bindings }) => bindings.filter(redeclares)),
+  ].map(({ local }) => `${artifact}:import ${local}`);
   if (conflicts.length > 0) {
     return { content: existingContent, conflicts: [...new Set(conflicts)] };
   }
-  if (missing.length === 0) return { content: existingContent, conflicts: [] };
-  const shebang = existingContent.startsWith("#!") ? `${existingContent.split("\n")[0]}\n` : "";
-  const body = shebang.length > 0 ? existingContent.slice(shebang.length) : existingContent;
-  return { content: `${shebang}${missing.join("\n")}\n${body}`, conflicts: [] };
+
+  const start = /^#!.*\n/.exec(existingContent)?.[0].length ?? 0;
+  const added = missing.map(({ text }) => `${text};${lineEnding(existingContent)}`).join("");
+  return {
+    content: existingContent.slice(0, start) + added + existingContent.slice(start),
+    conflicts: [],
+  };
 }
 
-function importLines(content: string): string[] {
-  const lines = content.split("\n");
-  const imports: string[] = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    if (!/^import\s/.test(lines[index]?.trim() ?? "")) continue;
-    let statement = lines[index]?.trim() ?? "";
-    while (!isCompleteImport(statement) && index + 1 < lines.length) {
-      index += 1;
-      statement += `\n${lines[index]?.trim() ?? ""}`;
-    }
-    if (isCompleteImport(statement)) imports.push(statement);
-  }
-  return imports;
+function importStatements(content: string): readonly ImportStatement[] {
+  const statement =
+    /(?<![\w$.])import(?![\w$]|\s*\.)(?:([^{"';(]*(?:\{[^}]*\})?[^{"';(]*?)(?<![\w$])from)?\s*(["'])[^"']*\2/g;
+  return [...maskCode(content).matchAll(statement)].map((match) => {
+    const text = content.slice(match.index, match.index + match[0].length);
+    const source = text.slice(match[0].lastIndexOf(match[2] ?? "", match[0].length - 2) + 1, -1);
+    return { text, source, bindings: importBindings(match[1] ?? "", source) };
+  });
 }
 
-function isCompleteImport(statement: string): boolean {
-  return (
-    /\bfrom\s+["'][^"']+["']\s*;?(?:\s*\/\/.*)?\s*$/.test(statement) ||
-    /^import\s+["'][^"']+["']\s*;?(?:\s*\/\/.*)?\s*$/.test(statement)
-  );
-}
-
-function importBindings(line: string): readonly ImportBinding[] {
-  const match = /^import\s+([\s\S]+?)\s+from\s+["']([^"']+)["']/.exec(line.trim());
-  if (match === null) return [];
-  const clause = match[1]?.trim() ?? "";
-  const source = match[2] ?? "";
-  const namedStart = clause.indexOf("{");
-  if (namedStart >= 0) {
-    const defaultClause = clause.slice(0, namedStart).replace(/,\s*$/, "").trim();
-    const namedClause = clause.slice(namedStart + 1, clause.lastIndexOf("}"));
-    const bindings: ImportBinding[] =
-      defaultClause.length > 0 ? [{ local: defaultClause, source }] : [];
-    return [
-      ...bindings,
-      ...namedClause
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter(Boolean)
-        .map((entry) => {
-          const parts = entry.split(/\s+as\s+/);
-          return { local: (parts[1] ?? parts[0] ?? "").trim(), source };
-        }),
-    ];
-  }
-  if (clause.startsWith("* as ")) return [{ local: clause.slice(5).trim(), source }];
-  const comma = clause.indexOf(",");
-  if (comma >= 0) {
-    const defaultBinding = clause.slice(0, comma).trim();
-    const remainder = clause.slice(comma + 1).trim();
-    return [
-      { local: defaultBinding, source },
-      ...(remainder.startsWith("* as ") ? [{ local: remainder.slice(5).trim(), source }] : []),
-    ];
-  }
-  return [{ local: clause, source }];
+function importBindings(importClause: string, source: string): readonly ImportBinding[] {
+  const typeOnlyClause = /^\s*type\s+(?=[\w$*{])/.exec(importClause)?.[0];
+  const clause = importClause.slice(typeOnlyClause?.length ?? 0);
+  const entriesOf = (text: string): readonly string[] =>
+    text
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+  const entries = [
+    ...entriesOf(clause.replace(/\{[^}]*\}/, "")).map((entry) =>
+      entry.startsWith("*") ? entry : `default as ${entry}`,
+    ),
+    ...entriesOf(/\{([^}]*)\}/.exec(clause)?.[1] ?? ""),
+  ];
+  return entries.map((entry) => {
+    const typeOnlyEntry = /^type\s+(?!as\s)/.exec(entry)?.[0];
+    const [imported = "", local = imported] = entry
+      .slice(typeOnlyEntry?.length ?? 0)
+      .split(/\s*\bas\s+/);
+    const typeOnly = typeOnlyClause !== undefined || typeOnlyEntry !== undefined;
+    return { local, imported, source, typeOnly };
+  });
 }
 
 function resolveImportedIdentifier(
@@ -1232,21 +1184,20 @@ function resolveImportedIdentifier(
   generatedContent: string,
   mergedContent: string,
 ): string {
-  const identifier = entry.trim();
-  const generatedBinding = importLines(generatedContent)
-    .flatMap((line) => importBindings(line))
-    .find((binding) => binding.local === identifier);
-  if (generatedBinding === undefined) return entry;
-  const mergedBinding = importLines(mergedContent)
-    .flatMap((line) => importBindings(line))
-    .find((binding) => binding.source === generatedBinding.source);
-  return mergedBinding?.local ?? entry;
+  const bindings = (content: string): readonly ImportBinding[] =>
+    importStatements(content).flatMap((statement) => statement.bindings);
+  const generated = bindings(generatedContent).find(({ local }) => local === entry);
+  return (
+    bindings(mergedContent).find(
+      ({ imported, source, typeOnly }) =>
+        !typeOnly && source === generated?.source && imported === generated.imported,
+    )?.local ?? entry
+  );
 }
 
-function arrayEntries(content: string, property: string): string[] {
+function arrayEntries(content: string, property: string): readonly string[] {
   const match = new RegExp(`${escapeRegExp(property)}\\s*:\\s*\\[([\\s\\S]*?)\\]`).exec(content);
-  if (match === null) return [];
-  return arrayValueEntries(`[${match[1] ?? ""}]`);
+  return match === null ? [] : arrayItems(`[${match[1] ?? ""}]`, 0);
 }
 
 function mergeArrayProperty(
@@ -1257,49 +1208,25 @@ function mergeArrayProperty(
   conflictPath: string,
 ): { readonly content: string; readonly conflicts: readonly string[] } {
   if (objectOpen < 0) return { content, conflicts: [] };
-  const existingProperty = topLevelProperty(content, objectOpen, property);
-  if (existingProperty === undefined) {
-    return {
-      content: insertPropertyAt(
-        content,
-        objectOpen,
-        `${property}: [${generatedEntries.join(", ")}]`,
-      ),
-      conflicts: [],
-    };
+  const existingMember = namedMember(content, objectOpen, property);
+  if (existingMember === undefined) {
+    const added = `${property}: [${generatedEntries.join(", ")}]`;
+    return { content: appendMembers(content, objectOpen, [added], true), conflicts: [] };
   }
 
-  const existingValue = existingProperty.value.trim();
-  if (!existingValue.startsWith("[") || !existingValue.endsWith("]")) {
-    return { content, conflicts: [conflictPath] };
-  }
+  const arrayOpen = existingMember.location && literalOpen(content, existingMember.location, "[");
+  if (arrayOpen === undefined) return { content, conflicts: [conflictPath] };
 
-  const existingEntries = arrayValueEntries(existingValue);
-  const seen = new Set(existingEntries.map(normalizeArrayEntry));
-  const additions: string[] = [];
-  for (const entry of generatedEntries) {
-    const normalized = normalizeArrayEntry(entry);
-    if (seen.has(normalized)) continue;
-    seen.add(normalized);
-    additions.push(entry);
-  }
-  if (additions.length === 0) return { content, conflicts: [] };
-  const mergedValue = hasArrayComment(existingValue)
-    ? appendArrayEntriesPreservingComments(existingValue, additions)
-    : `[${[...existingEntries, ...additions].join(", ")}]`;
-  return {
-    content:
-      content.slice(0, existingProperty.start) +
-      `${property}: ${mergedValue}` +
-      content.slice(existingProperty.end),
-    conflicts: [],
-  };
+  const existingEntries = arrayItems(content, arrayOpen).map(normalizeArrayEntry);
+  const additions = generatedEntries.filter(
+    (entry) => !existingEntries.includes(normalizeArrayEntry(entry)),
+  );
+  return { content: appendMembers(content, arrayOpen, additions), conflicts: [] };
 }
 
 type PropertyLocation = {
-  readonly start: number;
-  readonly end: number;
   readonly valueStart: number;
+  readonly end: number;
   readonly value: string;
 };
 
@@ -1331,303 +1258,129 @@ function topLevelProperty(
   objectOpen: number,
   property: string,
 ): PropertyLocation | undefined {
-  return objectMembers(content, objectOpen).find(
-    ({ key, location }) => key === property && location !== undefined,
-  )?.location;
+  return namedMember(content, objectOpen, property)?.location;
+}
+
+function namedMember(
+  content: string,
+  objectOpen: number,
+  property: string,
+): ObjectMember | undefined {
+  return objectMembers(content, objectOpen)
+    .filter(({ key }) => key === property)
+    .at(-1);
 }
 
 function objectMembers(content: string, objectOpen: number): readonly ObjectMember[] {
   if (objectOpen < 0) return [];
-  const objectClose = matchingDelimiter(content, objectOpen, "{", "}");
-  if (objectClose < 0) return [];
-
-  const commas = [...codeCharacters(content, objectOpen + 1, objectClose)]
-    .filter(({ character, depth }) => character === "," && depth === 0)
-    .map(({ index }) => index);
-  const ends = [...commas, objectClose];
-  return ends.flatMap((end, position) => {
-    const start = position === 0 ? objectOpen + 1 : (ends[position - 1] ?? 0) + 1;
-    const leading = /^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(content.slice(start, end));
-    const memberStart = start + (leading?.[0].length ?? 0);
-    return memberStart < end ? [objectMember(content, memberStart, end, objectClose)] : [];
-  });
+  const code = maskCode(content);
+  return members(code, objectOpen + 1, closingIndex(code, objectOpen)).map((range) =>
+    objectMember(content, code, range),
+  );
 }
 
-function objectMember(
-  content: string,
-  start: number,
-  end: number,
-  objectClose: number,
-): ObjectMember {
-  const member = content.slice(start, end);
-  const property = /^(?:(['"])(.*?)\1|([A-Za-z_$][\w$]*))\s*:/.exec(member);
+function objectMember(content: string, code: string, { start, end }: Range): ObjectMember {
+  const member = code.slice(start, end);
+  const property = /^(?:(["'])[^"']*\1|[A-Za-z_$][\w$]*)(\s*:\s*)/.exec(member);
   if (property !== null) {
     const valueStart = start + property[0].length;
-    const valueEnd = expressionEnd(content, valueStart, objectClose);
+    const key = content.slice(start, valueStart - (property[2]?.length ?? 0));
+    // An escape could spell any key.
+    if (key.includes("\\")) return {};
     return {
-      key: property[2] ?? property[3] ?? "",
-      location: {
-        start,
-        end: valueEnd,
-        valueStart,
-        value: content.slice(valueStart, valueEnd),
-      },
+      key: property[1] === undefined ? key : key.slice(1, -1),
+      location: { valueStart, end, value: content.slice(valueStart, end) },
     };
   }
 
   // A shorthand or a method names its key; a spread or a computed key does not.
-  const named = /^(?:(?:async|get|set)\s+)?\*?\s*([A-Za-z_$][\w$]*)\s*(?:\(|$)/.exec(
-    removeComments(member).trim(),
-  );
+  const named = /^(?:(?:async|get|set)\s+)?\*?\s*([A-Za-z_$][\w$]*)\s*(?:\(|$)/.exec(member);
   return named?.[1] === undefined ? {} : { key: named[1] };
 }
 
-function objectValueOpen(content: string, location: PropertyLocation): number | undefined {
-  let valueStart = location.valueStart;
-  while (/\s/.test(content[valueStart] ?? "")) valueStart += 1;
-  return content[valueStart] === "{" ? valueStart : undefined;
-}
-
-/** The characters outside comments, strings and regexes, with how deeply each is bracketed. */
-function* codeCharacters(
+/** Where a value's own bracket opens, when the value is an array or object literal and no more. */
+function literalOpen(
   content: string,
-  start: number,
-  end: number,
-): Generator<{ readonly index: number; readonly character: string; readonly depth: number }> {
+  { valueStart, end }: PropertyLocation,
+  bracket: "{" | "[",
+): number | undefined {
+  const code = maskCode(content);
+  if (code[valueStart] !== bracket) return undefined;
+  const rest = code.slice(closingIndex(code, valueStart) + 1, end).trim();
+  return rest.length === 0 || /^(?:as|satisfies)\s/.test(rest) ? valueStart : undefined;
+}
+
+function arrayItems(content: string, arrayOpen: number): readonly string[] {
+  const code = maskCode(content);
+  return members(code, arrayOpen + 1, closingIndex(code, arrayOpen)).map(({ start, end }) =>
+    content.slice(start, end),
+  );
+}
+
+type Range = { readonly start: number; readonly end: number };
+
+/** The comma-separated parts between two brackets, without the comments around them. */
+function members(code: string, start: number, end: number): readonly Range[] {
+  const flat = maskNested(code.slice(start, end));
+  const commas = [...flat.matchAll(/,/g)].map(({ index }) => start + index);
+  return [...commas, start + flat.length].flatMap((partEnd, position) => {
+    const partStart = position === 0 ? start : (commas[position - 1] ?? 0) + 1;
+    const part = code.slice(partStart, partEnd);
+    const memberStart = partStart + part.length - part.trimStart().length;
+    const length = part.trim().length;
+    return length === 0 ? [] : [{ start: memberStart, end: memberStart + length }];
+  });
+}
+
+const regexLiteral =
+  /\/(?<=(?:^|[=(:,[!&|?{};>]|\b(?:return|case|throw|else|typeof|void|delete|in|of))\s*\/)(?![*/])(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/;
+const nonCode = new RegExp(
+  [
+    /^#!.*/,
+    /\/\/[^\r\n]*/,
+    /\/\*[\s\S]*?\*\//,
+    /"(?:\\[\s\S]|[^"\\\r\n])*"/,
+    /'(?:\\[\s\S]|[^'\\\r\n])*'/,
+    /`(?:\\[\s\S]|\$\{[^}]*\}|\$(?!\{)|[^`\\$])*`/,
+    regexLiteral,
+  ]
+    .map(({ source }) => source)
+    .join("|"),
+  "g",
+);
+
+/**
+ * The same text with every comment blanked and every string and regex filled in, so that what is
+ * left can be searched as code. Positions match the original, which every edit is made to.
+ */
+function maskCode(content: string): string {
+  return content.replace(nonCode, (token) => {
+    if (/^(?:#!|\/\/|\/\*)/.test(token)) return token.replace(/[^\r\n]/g, " ");
+    const quote = /^["'`]/.exec(token)?.[0] ?? "_";
+    return `${quote}${"_".repeat(token.length - 2)}${quote}`;
+  });
+}
+
+/** Masked code with everything inside brackets blanked as well. */
+function maskNested(code: string): string {
   let depth = 0;
-  let quote = "";
-  for (let index = start; index < end; index += 1) {
-    const character = content[index] ?? "";
-    const pair = character + (content[index + 1] ?? "");
-    if (quote.length > 0) {
-      if (character === "\\") index += 1;
-      else if (character === quote) quote = "";
-    } else if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-    } else if (pair === "//") {
-      const lineEnd = content.indexOf("\n", index);
-      index = lineEnd < 0 ? end : lineEnd - 1;
-    } else if (pair === "/*") {
-      const commentEnd = content.indexOf("*/", index + 2);
-      index = commentEnd < 0 ? end : commentEnd + 1;
-    } else if (character === "/" && isRegexStart(content, index)) {
-      index = regexLiteralEnd(content, index);
-    } else {
-      if ("}])".includes(character)) depth -= 1;
-      yield { index, character, depth };
-      if ("{[(".includes(character)) depth += 1;
-    }
-  }
+  return code.replace(/[\s\S]/g, (character) => {
+    if ("}])".includes(character)) depth -= 1;
+    const visible = depth === 0;
+    if ("{[(".includes(character)) depth += 1;
+    return visible ? character : " ";
+  });
 }
 
-function expressionEnd(content: string, start: number, limit: number): number {
-  let curlyDepth = 0;
-  let bracketDepth = 0;
-  let parenDepth = 0;
-  let sawDelimiter = false;
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = start; index < limit; index += 1) {
-    const character = content[index];
-    const nextCharacter = content[index + 1];
-    if (lineComment) {
-      if (character === "\n") lineComment = false;
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") {
-        blockComment = false;
-        index += 1;
-      }
-      continue;
-    }
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) return index;
-      lineComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) return index;
-      blockComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === "/" && isRegexStart(content, index)) {
-      index = regexLiteralEnd(content, index);
-      continue;
-    }
-    if (character === "{") {
-      curlyDepth += 1;
-      sawDelimiter = true;
-    }
-    if (character === "}") curlyDepth -= 1;
-    if (character === "[") {
-      bracketDepth += 1;
-      sawDelimiter = true;
-    }
-    if (character === "]") bracketDepth -= 1;
-    if (character === "(") {
-      parenDepth += 1;
-      sawDelimiter = true;
-    }
-    if (character === ")") parenDepth -= 1;
-    if (sawDelimiter && curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
-      return index + 1;
-    }
-    if (character === "," && curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
-      return index;
-    }
-  }
-  return limit;
-}
-
-function arrayValueEntries(value: string): string[] {
-  const body = removeComments(value.trim().slice(1, -1));
-  const entries: string[] = [];
-  let start = 0;
-  let curlyDepth = 0;
-  let bracketDepth = 0;
-  let parenDepth = 0;
-  let quote = "";
-  let escaped = false;
-
-  for (let index = 0; index < body.length; index += 1) {
-    const character = body[index];
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "{") curlyDepth += 1;
-    if (character === "}") curlyDepth -= 1;
-    if (character === "[") bracketDepth += 1;
-    if (character === "]") bracketDepth -= 1;
-    if (character === "(") parenDepth += 1;
-    if (character === ")") parenDepth -= 1;
-    if (character === "," && curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
-      const entry = body.slice(start, index).trim();
-      if (entry.length > 0) entries.push(entry);
-      start = index + 1;
-    }
-  }
-
-  const lastEntry = body.slice(start).trim();
-  if (lastEntry.length > 0) entries.push(lastEntry);
-  return entries;
-}
-
-function removeComments(body: string): string {
-  let result = "";
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = 0; index < body.length; index += 1) {
-    const character = body[index];
-    const nextCharacter = body[index + 1];
-    if (lineComment) {
-      if (character === "\n") {
-        lineComment = false;
-        result += character;
-      } else {
-        result += " ";
-      }
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") {
-        blockComment = false;
-        result += "  ";
-        index += 1;
-      } else {
-        result += character === "\n" ? "\n" : " ";
-      }
-      continue;
-    }
-    if (quote.length > 0) {
-      result += character;
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      result += character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      lineComment = true;
-      result += "  ";
-      index += 1;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      blockComment = true;
-      result += "  ";
-      index += 1;
-      continue;
-    }
-    result += character;
-  }
-  return result;
-}
-
-function hasArrayComment(value: string): boolean {
-  return arrayCommentStart(value.trim().slice(1, -1)) >= 0;
-}
-
-function appendArrayEntriesPreservingComments(value: string, additions: readonly string[]): string {
-  const trimmedValue = value.trim();
-  const body = trimmedValue.slice(1, -1);
-  const codeBody = removeComments(body).trimEnd();
-  const lastCodeIndex = codeBody.length - 1;
-  const prefix = body.slice(0, Math.max(0, lastCodeIndex + 1));
-  const suffix = body.slice(Math.max(0, lastCodeIndex + 1));
-  const separator = lastCodeIndex >= 0 && !codeBody.endsWith(",") ? "," : "";
-  return `[${prefix}${separator}${suffix}\n${additions.join(",\n")}\n]`;
-}
-
-function arrayCommentStart(body: string): number {
-  let quote = "";
-  let escaped = false;
-  for (let index = 0; index < body.length; index += 1) {
-    const character = body[index];
-    const nextCharacter = body[index + 1];
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (
-      (character === "/" && nextCharacter === "/") ||
-      (character === "/" && nextCharacter === "*")
-    ) {
-      return index;
-    }
+/** Where the bracket at `open` closes, or -1 when the brackets do not pair up. */
+function closingIndex(code: string, open: number): number {
+  const closers: string[] = [];
+  for (let index = open; index < code.length; index += 1) {
+    const character = code[index] ?? "";
+    const pair = "{}[]()".indexOf(character);
+    if (pair >= 0 && pair % 2 === 0) closers.push("{}[]()"[pair + 1] ?? "");
+    if (pair % 2 === 1 && closers.pop() !== character) return -1;
+    if (closers.length === 0) return index;
   }
   return -1;
 }
@@ -1661,12 +1414,10 @@ function mergePlugins(
     return reconciled(insertConfigProperty(content, properties.join("\n")));
   }
 
-  const existingValue = existingProperty.value.trim();
-  if (!existingValue.startsWith("[") || !existingValue.endsWith("]")) {
-    return { content, changed: false, conflicts: [] };
-  }
+  const arrayOpen = literalOpen(content, existingProperty, "[");
+  if (arrayOpen === undefined) return { content, changed: false, conflicts: [] };
 
-  const existingPlugins = pluginEntries(existingValue);
+  const existingPlugins = pluginEntries(content);
   const conflicts = generatedPlugins
     .map((plugin) => {
       const existing = existingPlugins.find(({ name }) => name === plugin.name);
@@ -1680,30 +1431,20 @@ function mergePlugins(
   const missing = generatedPlugins.filter((plugin) => !existingNames.includes(plugin.name));
   if (missing.length === 0) return { content, changed: false, conflicts: [] };
 
-  const existingEntries = arrayValueEntries(existingValue);
   const additions = missing.map(
     (plugin) =>
       `{ name: ${JSON.stringify(plugin.name)}, specifier: ${JSON.stringify(plugin.specifier)} }`,
   );
-  const mergedValue = hasArrayComment(existingValue)
-    ? appendArrayEntriesPreservingComments(existingValue, additions)
-    : `[${[...existingEntries, ...additions].join(", ")}]`;
-  return reconciled(
-    content.slice(0, existingProperty.start) +
-      `jsPlugins: ${mergedValue}` +
-      content.slice(existingProperty.end),
-  );
+  return reconciled(appendMembers(content, arrayOpen, additions));
 }
 
 function pluginEntries(content: string): { readonly name: string; readonly specifier: string }[] {
-  const trimmed = content.trim();
-  const array = trimmed.startsWith("[")
-    ? trimmed
-    : topLevelProperty(content, configObjectOpen(content), "jsPlugins")?.value.trim();
-  if (array === undefined || !array.startsWith("[") || !array.endsWith("]")) return [];
+  const property = topLevelProperty(content, configObjectOpen(content), "jsPlugins");
+  const arrayOpen = property && literalOpen(content, property, "[");
+  if (arrayOpen === undefined) return [];
 
   const plugins: { name: string; specifier: string }[] = [];
-  for (const entry of arrayValueEntries(array)) {
+  for (const entry of arrayItems(content, arrayOpen)) {
     const name = /\bname\s*:\s*(["'])([^"']+)\1/.exec(entry)?.[2];
     const specifier = /\bspecifier\s*:\s*(["'])([^"']+)\1/.exec(entry)?.[2] ?? "";
     if (name !== undefined) plugins.push({ name, specifier });
@@ -1718,20 +1459,22 @@ function propertyLine(content: string, property: string): string | undefined {
 }
 
 function hasProperty(content: string, property: string): boolean {
-  return topLevelProperty(content, configObjectOpen(content), property) !== undefined;
+  return namedMember(content, configObjectOpen(content), property) !== undefined;
 }
 
-function hasConfigObject(content: string): boolean {
-  return configObjectOpen(content) >= 0;
-}
-
+/** Where the exported config's object literal opens, or -1 when that is not certain. */
 function configObjectOpen(content: string): number {
-  const defineConfig = codeIndexOf(content, "defineConfig({");
-  if (defineConfig >= 0) return defineConfig + "defineConfig(".length;
+  const code = maskCode(content);
+  const exported = /(?<![\w$.])export\s+default(?![\w$])\s*(\{)?/.exec(code);
+  const exportEnd = exported === null ? code.length : exported.index + exported[0].length;
+  const readable = (open: number): number => (closingIndex(code, open) < 0 ? -1 : open);
+  if (exported?.[1] !== undefined) return readable(exportEnd - 1);
 
-  const defaultObject = codeIndexOf(content, "export default {");
-  if (defaultObject >= 0) return defaultObject + "export default ".length;
-  return -1;
+  const calls = [...code.matchAll(/(?<![\w$])defineConfig\s*\(\s*\{/g)].map(
+    ({ index, 0: call }) => index + call.length - 1,
+  );
+  const only = calls.length === 1 ? calls[0] : undefined;
+  return readable(calls.find((open) => open > exportEnd) ?? only ?? code.length);
 }
 
 type DefaultExportExpression = {
@@ -1741,191 +1484,92 @@ type DefaultExportExpression = {
 };
 
 function defaultExportExpression(content: string): DefaultExportExpression | undefined {
-  const exportIndex = codeIndexOf(content, "export default");
-  if (exportIndex < 0) return undefined;
-  const exportMatch = /^export\s+default\s+/.exec(content.slice(exportIndex));
-  if (exportMatch === null) return undefined;
-  const expressionStart = exportIndex + exportMatch[0].length;
-  let cursor = expressionStart;
-  while (/\s/.test(content[cursor] ?? "")) cursor += 1;
-
-  const firstCharacter = content[cursor];
-  if (firstCharacter === "[" || firstCharacter === "{") {
-    const close = matchingDelimiter(
-      content,
-      cursor,
-      firstCharacter,
-      firstCharacter === "[" ? "]" : "}",
-    );
-    if (close < 0) return undefined;
-    const end = content[close + 1] === ";" ? close + 2 : close + 1;
-    return {
-      start: exportIndex,
-      end,
-      expression: content.slice(cursor, close + 1),
-    };
-  }
-
-  const expressionEnd = defaultExportStatementEnd(content, cursor);
-  return {
-    start: exportIndex,
-    end: content[expressionEnd] === ";" ? expressionEnd + 1 : expressionEnd,
-    expression: content.slice(cursor, expressionEnd).trim(),
-  };
-}
-
-function defaultExportStatementEnd(content: string, start: number): number {
-  let curlyDepth = 0;
-  let bracketDepth = 0;
-  let parenDepth = 0;
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = start; index < content.length; index += 1) {
-    const character = content[index];
-    const nextCharacter = content[index + 1];
-    if (lineComment) {
-      if (character === "\n") lineComment = false;
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") blockComment = false;
-      continue;
-    }
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) return index;
-      lineComment = true;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) return index;
-      blockComment = true;
-      continue;
-    }
-    if (character === "/" && isRegexStart(content, index)) {
-      index = regexLiteralEnd(content, index);
-      continue;
-    }
-    if (character === "{") curlyDepth += 1;
-    if (character === "}") curlyDepth -= 1;
-    if (character === "[") bracketDepth += 1;
-    if (character === "]") bracketDepth -= 1;
-    if (character === "(") parenDepth += 1;
-    if (character === ")") parenDepth -= 1;
-    if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
-      if (character === ";" || character === "\n") return index;
-    }
-  }
-  return content.length;
+  const code = maskCode(content);
+  const exported = /(?<![\w$.])export\s+default(?![\w$])\s*/.exec(code);
+  if (exported === null) return undefined;
+  const start = exported.index + exported[0].length;
+  // A line that starts with a dot or a parenthesis continues the statement.
+  const statement =
+    /^(?:[^;\r\n]|[\r\n]+(?=\s*[.(]))*/.exec(maskNested(code.slice(start)))?.[0] ?? "";
+  const end = /[{[]/.test(code[start] ?? "")
+    ? closingIndex(code, start) + 1
+    : start + statement.trimEnd().length;
+  return end <= start ? undefined : { start, end, expression: content.slice(start, end) };
 }
 
 function insertConfigProperty(content: string, property: string): string {
   const objectOpen = configObjectOpen(content);
-  if (objectOpen >= 0) return insertPropertyAt(content, objectOpen, property);
-  return content;
+  return objectOpen < 0 ? content : appendMembers(content, objectOpen, [property], true);
 }
 
-function insertPropertyAt(content: string, openBrace: number, property: string): string {
-  const closeBrace = matchingDelimiter(content, openBrace, "{", "}");
-  if (closeBrace < 0) return content;
-  const body = content.slice(openBrace + 1, closeBrace);
-  const trimmedBody = body.trimEnd();
-  const safeBody = moveTrailingComment(trimmedBody);
-  const closeLineStart = content.lastIndexOf("\n", closeBrace) + 1;
-  const closeIndent = content.slice(closeLineStart, closeBrace).match(/^\s*/)?.[0] ?? "";
-  const propertyIndent = `${closeIndent}  `;
-  const normalizedProperty = property
-    .split("\n")
-    .map((line) => `${propertyIndent}${line.trim()}`)
-    .join("\n");
-  const trailingLine = safeBody.slice(safeBody.lastIndexOf("\n") + 1);
-  const separator =
-    safeBody.length === 0 || safeBody.endsWith(",") || arrayCommentStart(trailingLine) >= 0
-      ? ""
-      : ",";
-  const prefix = content.slice(0, openBrace + 1) + safeBody + separator + "\n";
-  return `${prefix}${normalizedProperty}\n${closeIndent}${content.slice(closeBrace)}`;
+/**
+ * Adds members at the end of an array or object literal. Existing text is never rewritten: a comma
+ * goes right after the last code, and new lines go after any comment that follows it.
+ */
+function appendMembers(
+  content: string,
+  open: number,
+  added: readonly string[],
+  ownLines = content.slice(open, closingIndex(maskCode(content), open)).includes("\n"),
+): string {
+  const code = maskCode(content);
+  const close = closingIndex(code, open);
+  if (close < 0 || added.length === 0) return content;
+  const texts = added.map((member) => member.trim().replace(/,$/, ""));
+  const codeEnd = open + code.slice(open, close).trimEnd().length;
+  const empty = codeEnd === open + 1;
+  const endsWithComma = code[codeEnd - 1] === ",";
+
+  if (!ownLines) {
+    const text = texts.join(", ");
+    const padding = content[open] === "{" ? " " : "";
+    const inserted = empty
+      ? `${padding}${text}${content[codeEnd] === " " ? "" : padding}`
+      : endsWithComma
+        ? ` ${text},`
+        : `, ${text}`;
+    return content.slice(0, codeEnd) + inserted + content.slice(codeEnd);
+  }
+
+  const newLine = lineEnding(content) + indentationAt(content, open);
+  const bodyEnd = open + content.slice(open, close).trimEnd().length;
+  return [
+    content.slice(0, codeEnd),
+    empty || endsWithComma ? "" : ",",
+    content.slice(codeEnd, bodyEnd),
+    ...texts.map((text) => `${newLine}  ${text.replaceAll("\n", `${newLine}  `)},`),
+    newLine,
+    content.slice(close),
+  ].join("");
 }
 
-function moveTrailingComment(body: string): string {
-  const lineStart = body.lastIndexOf("\n") + 1;
-  const line = body.slice(lineStart);
-  const commentOffset = arrayCommentStart(line);
-  if (commentOffset < 0) return body;
-  const commentStart = lineStart + commentOffset;
-  const code = body.slice(0, commentStart).trimEnd();
-  const indentation = line.match(/^\s*/)?.[0] ?? "";
-  const separator = code.length === 0 || code.endsWith(",") ? "" : ",";
-  return `${code}${separator}\n${indentation}${body.slice(commentStart).trimStart()}`;
+/** Adds a property at the start of an object literal, keeping a one-line object on one line. */
+function prependProperty(content: string, open: number, property: string): string {
+  const code = maskCode(content);
+  if (code.slice(open + 1, closingIndex(code, open)).trim().length === 0) {
+    return appendMembers(content, open, [property]);
+  }
+  const lineRest = /^[^\S\r\n]*(?:\/\/[^\r\n]*)?(?=\r?\n)/.exec(content.slice(open + 1))?.[0];
+  const position = open + 1 + (lineRest?.length ?? 0);
+  const inserted =
+    lineRest === undefined
+      ? ` ${property},${/\s/.test(content[position] ?? "") ? "" : " "}`
+      : `${lineEnding(content)}${indentationAt(content, open)}  ${property},`;
+  return content.slice(0, position) + inserted + content.slice(position);
+}
+
+function lineEnding(content: string): string {
+  return content.includes("\r\n") ? "\r\n" : "\n";
+}
+
+function indentationAt(content: string, index: number): string {
+  const line = content.slice(content.lastIndexOf("\n", index) + 1, index);
+  return /^[^\S\r\n]*/.exec(line)?.[0] ?? "";
 }
 
 function propertyObjectOpen(content: string, property: string): number | undefined {
   const location = topLevelProperty(content, configObjectOpen(content), property);
-  return location === undefined ? undefined : objectValueOpen(content, location);
-}
-
-function matchingDelimiter(
-  content: string,
-  open: number,
-  openChar: string,
-  closeChar: string,
-): number {
-  let depth = 0;
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = open; index < content.length; index += 1) {
-    const character = content[index];
-    const nextCharacter = content[index + 1];
-    if (lineComment) {
-      if (character === "\n") lineComment = false;
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") blockComment = false;
-      continue;
-    }
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      lineComment = true;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      blockComment = true;
-      continue;
-    }
-    if (character === "/" && isRegexStart(content, index)) {
-      index = regexLiteralEnd(content, index);
-      continue;
-    }
-    if (character === openChar) depth += 1;
-    if (character === closeChar) {
-      depth -= 1;
-      if (depth === 0) return index;
-    }
-  }
-  return -1;
+  return location === undefined ? undefined : literalOpen(content, location, "{");
 }
 
 function uniqueJsonValues(values: readonly JsonValue[]): JsonValue[] {
@@ -1946,92 +1590,6 @@ function asJsonArray(value: JsonValue | undefined): JsonValue[] {
 
 function isJsonObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isRegexStart(content: string, index: number): boolean {
-  let previous = index - 1;
-  while (previous >= 0 && /\s/.test(content[previous] ?? "")) previous -= 1;
-  if (previous < 0) return true;
-  const character = content[previous] ?? "";
-  if ("=(:,[!&|?{};".includes(character)) return true;
-  return /\b(?:return|case|throw|else|typeof|void|delete|in|of)$/.test(
-    content.slice(0, previous + 1),
-  );
-}
-
-function regexLiteralEnd(content: string, start: number): number {
-  let escaped = false;
-  let characterClass = false;
-  for (let index = start + 1; index < content.length; index += 1) {
-    const character = content[index] ?? "";
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (character === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (character === "[") {
-      characterClass = true;
-      continue;
-    }
-    if (character === "]") {
-      characterClass = false;
-      continue;
-    }
-    if (character === "/" && !characterClass) return index;
-    if (character === "\n") return start;
-  }
-  return content.length - 1;
-}
-
-function codeIndexOf(content: string, needle: string): number {
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = 0; index < content.length; index += 1) {
-    const character = content[index] ?? "";
-    const nextCharacter = content[index + 1] ?? "";
-    if (lineComment) {
-      if (character === "\n") lineComment = false;
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") {
-        blockComment = false;
-        index += 1;
-      }
-      continue;
-    }
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      lineComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      blockComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === "/" && isRegexStart(content, index)) {
-      index = regexLiteralEnd(content, index);
-      continue;
-    }
-    if (content.startsWith(needle, index)) return index;
-  }
-  return -1;
 }
 
 function escapeRegExp(value: string): string {

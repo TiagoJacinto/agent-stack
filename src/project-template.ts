@@ -423,22 +423,10 @@ function oxlintConfig(selection: FeatureSelection): string {
     antiSlopPreset ? "antislop" : "",
     strict ? "strict" : "",
   ].filter(Boolean);
-  // The vendored plugin is third-party code that the strict rules are not written for.
-  const vendored = has(selection, "anti-slop") && !ultracite;
   const properties = [
     extended.length > 0 ? `  extends: [${extended.join(", ")}],` : "",
     ultracite ? "  ignorePatterns: core.ignorePatterns," : "",
     strict ? "  options: { typeAware: true }," : "",
-    strict && vendored
-      ? [
-          "  overrides: [",
-          "    {",
-          '      files: ["tools/oxlint/anti-slop/**"],',
-          '      rules: { "typescript/switch-exhaustiveness-check": "off" },',
-          "    },",
-          "  ],",
-        ].join("\n")
-      : "",
   ].filter(Boolean);
 
   if (ultracite) {
