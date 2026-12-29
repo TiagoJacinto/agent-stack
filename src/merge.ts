@@ -420,7 +420,7 @@ function mergeEslintConfig(existingContent: string, generatedContent: string): R
   if (imports.conflicts.length > 0) {
     return { content: existingContent, changed: false, conflicts: imports.conflicts };
   }
-  let merged = imports.content;
+  const merged = imports.content;
 
   const exportExpression = defaultExportExpression(merged);
   if (exportExpression === undefined) {
@@ -447,13 +447,13 @@ function mergeEslintConfig(existingContent: string, generatedContent: string): R
   }
   const coreLocal = coreLocals[0] ?? "core";
   if (expression.startsWith("[")) {
-    return reconciled(appendMembers(merged, exportExpression.expressionStart, [coreLocal]));
+    return reconciled(appendMembers(merged, exportExpression.start, [coreLocal]));
   }
-  merged =
+  return reconciled(
     merged.slice(0, exportExpression.start) +
-    `export default [${expression}, ${coreLocal}];` +
-    merged.slice(exportExpression.end);
-  return reconciled(merged);
+      `[${expression}, ${coreLocal}]` +
+      merged.slice(exportExpression.end),
+  );
 }
 
 function mergeVitestConfig(existingContent: string, generatedContent: string): Reconciliation {
@@ -1337,12 +1337,15 @@ function maskNested(code: string): string {
   });
 }
 
+/** Where the bracket at `open` closes, or -1 when the brackets do not pair up. */
 function closingIndex(code: string, open: number): number {
-  let depth = 0;
+  const closers: string[] = [];
   for (let index = open; index < code.length; index += 1) {
-    if ("{[(".includes(code[index] ?? "")) depth += 1;
-    if ("}])".includes(code[index] ?? "")) depth -= 1;
-    if (depth === 0) return index;
+    const character = code[index] ?? "";
+    const pair = "{}[]()".indexOf(character);
+    if (pair >= 0 && pair % 2 === 0) closers.push("{}[]()"[pair + 1] ?? "");
+    if (pair % 2 === 1 && closers.pop() !== character) return -1;
+    if (closers.length === 0) return index;
   }
   return -1;
 }
@@ -1429,18 +1432,19 @@ function configObjectOpen(content: string): number {
   const code = maskCode(content);
   const exported = /(?<![\w$.])export\s+default(?![\w$])\s*(\{)?/.exec(code);
   const exportEnd = exported === null ? code.length : exported.index + exported[0].length;
-  if (exported?.[1] !== undefined) return exportEnd - 1;
+  const readable = (open: number): number => (closingIndex(code, open) < 0 ? -1 : open);
+  if (exported?.[1] !== undefined) return readable(exportEnd - 1);
 
   const calls = [...code.matchAll(/(?<![\w$])defineConfig\s*\(\s*\{/g)].map(
     ({ index, 0: call }) => index + call.length - 1,
   );
-  return calls.find((open) => open > exportEnd) ?? (calls.length === 1 ? (calls[0] ?? -1) : -1);
+  const only = calls.length === 1 ? calls[0] : undefined;
+  return readable(calls.find((open) => open > exportEnd) ?? only ?? code.length);
 }
 
 type DefaultExportExpression = {
   readonly start: number;
   readonly end: number;
-  readonly expressionStart: number;
   readonly expression: string;
 };
 
@@ -1448,20 +1452,14 @@ function defaultExportExpression(content: string): DefaultExportExpression | und
   const code = maskCode(content);
   const exported = /(?<![\w$.])export\s+default(?![\w$])\s*/.exec(code);
   if (exported === null) return undefined;
-  const start = exported.index;
-  const expressionStart = start + exported[0].length;
-  const literal = /[{[]/.test(code[expressionStart] ?? "");
-  const statement = /^[^;\r\n]*/.exec(maskNested(code.slice(expressionStart)))?.[0] ?? "";
-  const expressionEnd = literal
-    ? closingIndex(code, expressionStart) + 1
-    : expressionStart + statement.trimEnd().length;
-  if (expressionEnd <= expressionStart) return undefined;
-  return {
-    start,
-    end: code[expressionEnd] === ";" ? expressionEnd + 1 : expressionEnd,
-    expressionStart,
-    expression: content.slice(expressionStart, expressionEnd),
-  };
+  const start = exported.index + exported[0].length;
+  // A line that starts with a dot or a parenthesis continues the statement.
+  const statement =
+    /^(?:[^;\r\n]|[\r\n]+(?=\s*[.(]))*/.exec(maskNested(code.slice(start)))?.[0] ?? "";
+  const end = /[{[]/.test(code[start] ?? "")
+    ? closingIndex(code, start) + 1
+    : start + statement.trimEnd().length;
+  return end <= start ? undefined : { start, end, expression: content.slice(start, end) };
 }
 
 function insertConfigProperty(content: string, property: string): string {

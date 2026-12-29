@@ -1649,6 +1649,39 @@ describe("merging into every way a config can be written", () => {
     await expectConflict("oxlint.config.ts", oxlint(body), ["strict-lint"], conflict);
   });
 
+  it("reports a config whose brackets it cannot match", async () => {
+    await expectConflict(
+      "oxlint.config.ts",
+      oxlint('{ settings: { a: /* c */ /[}"]/ } }'),
+      ["strict-lint"],
+      "oxlint.config.ts",
+    );
+  });
+
+  it.each([
+    ["export /* a */ default custom /* b */; // c", 1],
+    ["export default custom()\n  .concat([]) // c", 1],
+    ["export default [custom /* a */].concat([]); // c", 1],
+  ])("keeps the text of an ESLint config: %s", async (exported, kept) => {
+    const targetDirectory = await createTemporaryDirectory();
+    const existing = `import custom from "custom";\n${exported}\n`;
+    await writeFile(join(targetDirectory, "eslint.config.mjs"), existing, "utf8");
+
+    await mergeProject({
+      targetDirectory,
+      selection: createFeatureSelection(["eslint", "ultracite"]),
+    });
+
+    const merged = await read(targetDirectory, "eslint.config.mjs");
+    const config = evaluateGeneratedModule<unknown[]>(merged, {
+      ...modules,
+      custom: { default: () => [custom] },
+    });
+    expect(config).toHaveLength(kept + 1);
+    expect(config.at(-1)).toEqual({ id: "eslint-core" });
+    expect(comments(merged)).toEqual(comments(existing));
+  });
+
   it.each([
     ["{ typeAware: /* c */ true }", "oxlint.config.ts", "strict-lint"],
     ["{ /* c */ 'typeAware' /* d */ : true, }", "oxlint.config.ts", "strict-lint"],
