@@ -2341,6 +2341,146 @@ describe("scripts of an existing project", () => {
   });
 });
 
+describe("features removed by hand", () => {
+  type Contents = Awaited<ReturnType<typeof readPackage>>;
+  /** Creates a project, edits its package.json, and merges the same features into it twice. */
+  const mergeInto = async (
+    created: readonly OptionalFeatureId[],
+    edit: (contents: Contents) => object,
+    features: readonly OptionalFeatureId[],
+  ): Promise<{ readonly scripts: Record<string, string>; readonly notices: readonly string[] }> => {
+    const { directory } = await generate(created);
+    const contents = edit(await readPackage(directory));
+    await writeFile(join(directory, "package.json"), JSON.stringify(contents, null, 2), "utf8");
+    const merge = { targetDirectory: directory, selection: createFeatureSelection(features) };
+
+    const { notices } = await mergeProject(merge);
+    const { scripts } = await readPackage(directory);
+    const repeated = await mergeProject(merge);
+
+    expect(repeated.files).toEqual([]);
+    expect(repeated.notices).toEqual(notices);
+    return { scripts, notices };
+  };
+  const without = (values: Record<string, string>, ...names: readonly string[]) =>
+    Object.fromEntries(Object.entries(values).filter(([name]) => !names.includes(name)));
+  const removeOxlint =
+    (scripts: Record<string, string>) =>
+    (contents: Contents): object => ({
+      ...contents,
+      scripts: { ...without(contents.scripts, "lint"), ...scripts },
+      devDependencies: without(contents.devDependencies, "oxlint"),
+    });
+  const check = "pnpm typecheck && pnpm test";
+  const lacksOxfmt =
+    'package.json: the kept script "check" does not run Oxfmt. Add "pnpm format:check" to it.';
+
+  it("does not bring back the script, and does not report it", async () => {
+    const { scripts, notices } = await mergeInto(["oxlint", "vitest"], removeOxlint({ check }), [
+      "oxfmt",
+    ]);
+
+    expect(scripts).not.toHaveProperty("lint");
+    expect(scripts["check"]).toBe(check);
+    expect(scripts["format:check"]).toBe("oxfmt --check .");
+    expect(notices).toEqual([lacksOxfmt]);
+  });
+
+  it("does not bring back or report one of two linters", async () => {
+    const { scripts, notices } = await mergeInto(
+      ["oxlint", "eslint", "vitest"],
+      removeOxlint({ check: `pnpm lint && ${check}`, lint: "eslint src tests" }),
+      ["typed-errors"],
+    );
+
+    expect(scripts["lint"]).toBe("eslint src tests");
+    expect(notices).toEqual([]);
+  });
+
+  it("does not bring back a linter with the script of another one", async () => {
+    const { scripts, notices } = await mergeInto(
+      ["oxlint"],
+      removeOxlint({ check: "pnpm typecheck" }),
+      ["eslint"],
+    );
+
+    expect(scripts["lint"]).toBe("eslint src");
+    expect(notices).toEqual([
+      'package.json: the kept script "check" does not run ESLint. Add "pnpm lint" to it.',
+    ]);
+  });
+
+  it("keeps calling the script that replaced a removed tool", async () => {
+    const { scripts, notices } = await mergeInto(
+      ["oxlint", "vitest"],
+      removeOxlint({ lint: "biome lint ." }),
+      ["oxfmt"],
+    );
+
+    expect(scripts["lint"]).toBe("biome lint .");
+    expect(scripts["check"]).toBe("pnpm format:check && pnpm lint && pnpm typecheck && pnpm test");
+    expect(notices).toEqual([]);
+  });
+
+  it("keeps linting the tests of a project that left Vitest", async () => {
+    const { scripts, notices } = await mergeInto(
+      ["eslint", "vitest"],
+      (contents) => ({
+        ...contents,
+        scripts: { ...contents.scripts, test: "jest" },
+        devDependencies: without(contents.devDependencies, "vitest"),
+      }),
+      ["oxlint"],
+    );
+
+    expect(scripts["lint"]).toBe("oxlint src tests && eslint src tests");
+    expect(scripts["test"]).toBe("jest");
+    expect(notices).toEqual([]);
+  });
+
+  it("does not call a removed script from a check that it adds", async () => {
+    const { scripts, notices } = await mergeInto(
+      ["oxlint", "vitest"],
+      (contents) => ({ ...contents, scripts: without(contents.scripts, "lint", "check") }),
+      ["oxfmt"],
+    );
+
+    expect(scripts).not.toHaveProperty("lint");
+    expect(scripts["check"]).toBe("pnpm format:check && pnpm typecheck && pnpm test");
+    expect(notices).toEqual([]);
+  });
+
+  it("leaves out the script while the dependency is still there", async () => {
+    const { scripts, notices } = await mergeInto(
+      ["oxlint", "vitest"],
+      (contents) => ({ ...contents, scripts: { ...without(contents.scripts, "lint"), check } }),
+      ["oxfmt"],
+    );
+
+    expect(scripts).not.toHaveProperty("lint");
+    expect(notices).toEqual([lacksOxfmt]);
+  });
+
+  it("adds the script when the command selects the feature again", async () => {
+    const { scripts, notices } = await mergeInto(["oxlint", "vitest"], removeOxlint({ check }), [
+      "oxlint",
+    ]);
+
+    expect(scripts["lint"]).toBe("oxlint .");
+    expect(notices).toEqual([
+      'package.json: the kept script "check" does not run Oxlint. Add "pnpm lint" to it.',
+    ]);
+  });
+
+  it("adds the script that a replaced one calls", async () => {
+    const { scripts, notices } = await mergeInto(["oxlint", "vitest"], removeOxlint({}), ["oxfmt"]);
+
+    expect(scripts["check"]).toBe("pnpm format:check && pnpm lint && pnpm typecheck && pnpm test");
+    expect(scripts["lint"]).toBe("oxlint .");
+    expect(notices).toEqual([]);
+  });
+});
+
 describe("every ordered pair of features", () => {
   /** What proves that a feature's check runs: a command of `check`, or a line of the workflow. */
   const proofs: Readonly<Record<OptionalFeatureId, { tool: string; command: RegExp } | null>> = {
