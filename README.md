@@ -108,7 +108,7 @@ bunx create-better-agent-stack --name my-project --no-interactive --danger high 
 - **A low rating waives nothing:** ratings only add suggestions; they never remove a check.
 - **Merging:** a new rating replaces that rating's earlier value and suggestions, and the others stay, with their accepted instructions. A merge updates the rating sections of `README.md` and `AGENTS.md`, and leaves a section you have edited as it is.
 
-The given ratings and each suggestion are recorded in `.agent-stack/manifest.json` and the generated `README.md`. The record shows what the CLI set up, not edits made by hand. After [removing a feature by hand](#current-usage), delete it from `features` in the manifest too, and the next merge records its suggestion as declined.
+The given ratings and each suggestion are recorded in `.agent-stack/manifest.json` and the generated `README.md`. The record shows what the CLI set up, not edits made by hand. After [removing a feature by hand](#current-usage), delete it from `features` in the manifest too, and the next merge records its suggestion as declined, unless that merge gives the same rating again without `--without`, which adds the feature back.
 
 ## Publish to npm
 
