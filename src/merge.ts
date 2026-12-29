@@ -431,7 +431,16 @@ function mergeThresholds(content: string): Reconciliation {
 
   const minimum = lookupProperty(content, objectOpen, "break");
   if (minimum.kind === "absent") {
-    return reconciled(insertPropertyAt(content, objectOpen, "break: 60"));
+    const objectClose = matchingDelimiter(content, objectOpen, "{", "}");
+    const body = content.slice(objectOpen + 1, objectClose).trim();
+    if (body.includes("\n")) {
+      return reconciled(insertPropertyAt(content, objectOpen, "break: 60"));
+    }
+    // A one-line object stays on one line, as a formatter would leave it.
+    const object = ["break: 60", body].filter(Boolean).join(", ");
+    return reconciled(
+      `${content.slice(0, objectOpen)}{ ${object} }${content.slice(objectClose + 1)}`,
+    );
   }
   return minimum.kind === "literal" && Number(minimum.location.value) >= 60
     ? unchanged

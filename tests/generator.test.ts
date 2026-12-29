@@ -1273,6 +1273,7 @@ describe("merging into configs that cannot be read literally", () => {
       await read(targetDirectory, "stryker.config.mjs"),
     );
     expect(config.thresholds.break).toBe(expected);
+    expect(await read(targetDirectory, "stryker.config.mjs")).not.toMatch(/^\s*break: 60$/m);
     expect((await mergeProject({ targetDirectory, selection })).files).toEqual([]);
   });
 
