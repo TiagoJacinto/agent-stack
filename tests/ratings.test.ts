@@ -317,6 +317,8 @@ async function cli(project: string, ...args: readonly string[]) {
 
 const read = (project: string, path: string) => readFile(join(project, path), "utf8");
 
+const toCrlf = (content: string) => content.replace(/\r?\n/g, "\r\n");
+
 const occurrences = (content: string, part: string): number => content.split(part).length - 1;
 
 async function created(...args: readonly string[]): Promise<string> {
@@ -430,6 +432,107 @@ describe("the manifest decides what a merge writes", () => {
   });
 });
 
+describe("a heading added directly under a rating section", () => {
+  it.each([
+    ["LF", "2", (text: string) => text],
+    ["LF", "9", (text: string) => text],
+    ["CRLF", "2", toCrlf],
+    ["CRLF", "9", toCrlf],
+  ])("survives in a %s file when danger becomes %s", async (_ending, danger, convert) => {
+    const project = await created("--danger", "8");
+    for (const path of ["AGENTS.md", "README.md"]) {
+      const appended = convert(`${await read(project, path)}## Mine\n\nMy text.\n`);
+      await writeFile(join(project, path), appended);
+    }
+    await cli(project, "--danger", danger);
+
+    const agents = await read(project, "AGENTS.md");
+    const readme = await read(project, "README.md");
+    // At 9 the instruction stays, and issue 35 repeats all of AGENTS.md, with or without a rating.
+    if (danger === "2") expect(agents).not.toContain("**independent review**");
+    expect(occurrences(readme, "## Project ratings")).toBe(1);
+    expect(readme).toContain(`- danger ${danger}`);
+    for (const content of [agents, readme]) {
+      expect(content).toContain(convert("\n## Mine\n\nMy text.\n"));
+    }
+    const merged = await snapshot(project);
+    await cli(project, "--danger", danger);
+    expect(await snapshot(project)).toEqual(merged);
+  });
+
+  it("does not count a line that only starts with a hash", async () => {
+    const project = await created("--danger", "8");
+    const edited = `${await read(project, "AGENTS.md")}#42 is the example to follow.\n`;
+    await writeFile(join(project, "AGENTS.md"), edited);
+    await cli(project, "--danger", "2");
+
+    expect(await read(project, "AGENTS.md")).toBe(edited);
+  });
+});
+
+describe("scripts after merging features that ratings suggest", () => {
+  const scriptsOf = async (project: string): Promise<Record<string, string>> =>
+    JSON.parse(await read(project, "package.json")).scripts;
+  const notChecked = (stdout: string): readonly string[] =>
+    stdout.split("\n").filter((line) => line.startsWith("Not checked yet: "));
+
+  it.each([
+    ["pnpm", "pnpm"],
+    ["bun", "bun run"],
+  ])("runs them from the generated scripts and workflow with %s", async (manager, run) => {
+    const project = await created(
+      "--features",
+      "oxfmt,github-actions",
+      "--package-manager",
+      manager,
+    );
+    const merge = ["--danger", "8", "--package-manager", manager];
+    const { stdout } = await cli(project, ...merge);
+
+    expect(await scriptsOf(project)).toMatchObject({
+      check: ["format:check", "lint", "typecheck", "test"]
+        .map((name) => `${run} ${name}`)
+        .join(" && "),
+      lint: "oxlint .",
+      test: "vitest run --passWithNoTests",
+      mutation: "stryker run",
+    });
+    expect(await read(project, ".github/workflows/ci.yml")).toContain(`- run: ${run} mutation\n`);
+    expect(notChecked(stdout)).toEqual([]);
+    expect((await cli(project, ...merge)).stdout).toContain("(0 files)");
+  });
+
+  it("names each one that the user's own scripts leave out, every time", async () => {
+    const project = await temporaryDirectory();
+    const own = { check: "pnpm typecheck", typecheck: "tsc --noEmit", mutation: "echo later" };
+    await writeFile(join(project, "package.json"), JSON.stringify({ name: "own", scripts: own }));
+    const first = await cli(project, "--danger", "8");
+
+    expect(await scriptsOf(project)).toMatchObject(own);
+    expect(notChecked(first.stdout)).toEqual(
+      [
+        ["check", "Oxlint", "pnpm lint"],
+        ["check", "Vitest", "pnpm test"],
+        ["mutation", "Stryker", "stryker run"],
+      ].map(
+        ([script, tool, command]) =>
+          `Not checked yet: package.json: the kept script "${script}" does not run ${tool}. Add "${command}" to it.`,
+      ),
+    );
+    const repeated = await cli(project, "--danger", "8");
+    expect(notChecked(repeated.stdout)).toEqual(notChecked(first.stdout));
+    expect(repeated.stdout).toContain("(0 files)");
+  });
+
+  it("neither adds nor names a declined one", async () => {
+    const project = await created("--features", "oxfmt");
+    const { stdout } = await cli(project, "--danger", "8", "--without", "mutation-testing");
+
+    expect(await scriptsOf(project)).not.toHaveProperty("mutation");
+    expect(notChecked(stdout)).toEqual([]);
+  });
+});
+
 describe("a preset merge after declining a check", () => {
   it.each([
     ["minimum", "exposure", "5", "gitleaks"],
@@ -464,7 +567,6 @@ describe("a preset merge after declining a check", () => {
 });
 
 describe("line endings of the files that hold rating sections", () => {
-  const toCrlf = (content: string) => content.replace(/\r?\n/g, "\r\n");
   const toLf = (content: string) => content.replaceAll("\r\n", "\n");
   const endings: Readonly<Record<string, (content: string) => string>> = {
     LF: (content) => content,
@@ -596,6 +698,11 @@ describe("hand-edited rating data", () => {
       "suggestions[1].value",
     ],
     [{ ratings: { exposure: 8 }, suggestions: [suggestion] }, "suggestions[0].value"],
+    [
+      { ratings: { exposure: 5 }, suggestions: [{ ...suggestion, id: "strict-types" }] },
+      "suggestions[0].id",
+    ],
+    [{ ratings: { exposure: 2 }, suggestions: [{ ...suggestion, value: 2 }] }, "suggestions[0].id"],
   ])("rejects %j, naming %s, and writes nothing", async (manifest, key) => {
     const project = await temporaryDirectory();
     await mkdir(join(project, ".agent-stack"));

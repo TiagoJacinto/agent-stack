@@ -388,8 +388,9 @@ function managedBlockPattern(): RegExp {
 /**
  * Swaps a generated section for its new text, or removes it when that is empty. A section counts
  * only while it is exactly as generated: after any edit it is the user's. Other line endings or a
- * missing final newline are not edits, and are kept. The new text takes the place of one old copy,
- * the managed block's if it has one, and other copies are removed.
+ * missing final newline are not edits, and are kept. Neither is a heading right below the section.
+ * The new text takes the place of one old copy, the managed block's if it has one, and other copies
+ * are removed.
  */
 export function replaceSection(content: string, previous: string, next: string): string {
   if (previous === "" || previous === next) return content;
@@ -397,7 +398,7 @@ export function replaceSection(content: string, previous: string, next: string):
     return replaceSection(`${content}\n`, previous, next).replace(/\r?\n$/, "");
   }
   const anyEnding = escapeRegExp(previous).replaceAll("\n", "\\r?\\n");
-  const unedited = new RegExp(`${anyEnding}(?=$|\\r?\\n|<!--)`, "g");
+  const unedited = new RegExp(`${anyEnding}(?=$|\\r?\\n|<!--|#{1,6} )`, "g");
   const block = managedBlockPattern().exec(content);
   const parts =
     block === null
