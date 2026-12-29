@@ -77,7 +77,7 @@ Merge reconciles supported artifacts semantically: package scripts and dependenc
 
 A merge replaces a `package.json` script only when it is exactly what the CLI generates for the features recorded in `.agent-stack/manifest.json`, so `check` and `lint` also run the added checks. Any other script is yours and stays as it is. For each selected check that `check` does not surely run, or `mutation` for mutation testing, the merge still succeeds and prints a line that names the script and the command to add, for example `Not checked yet: package.json: the kept script "check" does not run Oxlint. Add "pnpm lint" to it.` Pipes, `||`, and tools such as `run-s` are not followed, so a line can also name a check that already runs. A command with an option that the CLI does not know to be harmless also counts as not surely running. So does one that names the source by a path pattern, even `src/**`, or that excludes a path with `!`, because it may leave files out. Use `.` or `src` instead. Repeating the merge prints the same lines until the script runs the check.
 
-To remove a feature by hand, delete its script and its dependency, and take the script out of `check`. For mutation testing, also delete the `mutation` step from `.github/workflows/ci.yml`. Later merges then neither bring the script back nor print a line about it, unless they select the feature again. A merge cannot tell that `gitleaks`, `dependency-audit`, `typed-errors` or `strict-types` was removed by hand, because these have no dependency of their own, so it keeps recording them as added.
+To remove a feature by hand, delete its script and its dependency, and take the script out of `check`. For mutation testing, also delete the `mutation` step from `.github/workflows/ci.yml`. Later merges then neither bring the script back nor print a line about it, unless they select the feature again. To record the removal, also delete the feature, and any feature that needs it, from `features` in `.agent-stack/manifest.json`. For example, for `oxlint` also delete `strict-lint`.
 
 A Stryker config that Stryker reads before `stryker.config.mjs`, such as `stryker.config.json`, is reported when `mutation-testing` is merged and prevents all writes.
 
@@ -108,7 +108,7 @@ bunx create-better-agent-stack --name my-project --no-interactive --danger high 
 - **A low rating waives nothing:** ratings only add suggestions; they never remove a check.
 - **Merging:** a new rating replaces that rating's earlier value and suggestions, and the others stay, with their accepted instructions. A merge updates the rating sections of `README.md` and `AGENTS.md`, and leaves a section you have edited as it is.
 
-The given ratings and each suggestion are recorded in `.agent-stack/manifest.json` and the generated `README.md`.
+The given ratings and each suggestion are recorded in `.agent-stack/manifest.json` and the generated `README.md`. The record shows what the CLI set up, not edits made by hand. After [removing a feature by hand](#current-usage), delete it from `features` in the manifest too, and the next merge records its suggestion as declined.
 
 ## Publish to npm
 

@@ -531,183 +531,133 @@ describe("scripts after merging features that ratings suggest", () => {
     expect(await scriptsOf(project)).not.toHaveProperty("mutation");
     expect(notChecked(stdout)).toEqual([]);
   });
-
-  it("records a check removed by hand and then declined as declined", async () => {
-    const project = await created("--danger", "8");
-    const manifest = JSON.parse(await read(project, "package.json"));
-    delete manifest.scripts.mutation;
-    delete manifest.devDependencies["@stryker-mutator/core"];
-    delete manifest.devDependencies["@stryker-mutator/vitest-runner"];
-    await writeFile(join(project, "package.json"), JSON.stringify(manifest));
-
-    const { stdout } = await cli(project, "--danger", "8", "--without", "mutation-testing");
-
-    expect(stdout).toContain("- mutation-testing: declined (danger 8)\n");
-    expect(await read(project, "README.md")).toContain("- mutation-testing: declined (danger 8)");
-    const recorded = JSON.parse(await read(project, ".agent-stack/manifest.json"));
-    expect(recorded.suggestions).toContainEqual(
-      expect.objectContaining({ id: "mutation-testing", accepted: false }),
-    );
-  });
 });
 
 describe("the record after a check is removed by hand", () => {
   interface Package {
-    readonly scripts: Record<string, string>;
-    readonly devDependencies: Record<string, string>;
+    readonly scripts: Readonly<Record<string, string>>;
+    readonly devDependencies: Readonly<Record<string, string>>;
   }
-  const edited = async (
-    ratings: readonly string[],
+  interface Manifest {
+    readonly features: readonly string[];
+    readonly suggestions: readonly { readonly id: string; readonly accepted: boolean }[];
+  }
+  const packageOf = async (project: string): Promise<Package> =>
+    JSON.parse(await read(project, "package.json"));
+  const manifestOf = async (project: string): Promise<Manifest> =>
+    JSON.parse(await read(project, manifestPath));
+  const without = <T>(entries: Readonly<Record<string, T>>, names: readonly string[]) =>
+    Object.fromEntries(Object.entries(entries).filter(([name]) => !names.includes(name)));
+
+  const removals = [
     {
-      dependencies = [],
-      scripts = {},
-    }: {
-      readonly dependencies?: readonly string[];
-      /** An undefined script is deleted. */
-      readonly scripts?: Readonly<Record<string, string | undefined>>;
+      name: "Oxlint",
+      ratings: ["--danger", "5"],
+      scripts: ["lint"],
+      dependencies: ["oxlint", "oxlint-tsgolint"],
+      features: ["oxlint", "strict-lint"],
+      declined: ["strict-lint"],
     },
-  ): Promise<string> => {
-    const project = await created(...ratings);
-    const contents: Package = JSON.parse(await read(project, "package.json"));
-    const devDependencies = Object.fromEntries(
-      Object.entries(contents.devDependencies).filter(([name]) => !dependencies.includes(name)),
-    );
-    await writeFile(
-      join(project, "package.json"),
-      JSON.stringify({
-        ...contents,
-        scripts: { ...contents.scripts, ...scripts },
-        devDependencies,
-      }),
-    );
-    return project;
-  };
-  const acceptedIn = async (project: string): Promise<Readonly<Record<string, boolean>>> => {
-    const { suggestions: recorded } = JSON.parse(await read(project, manifestPath)) as {
-      suggestions: readonly { id: string; accepted: boolean }[];
-    };
-    const readme = await read(project, "README.md");
-    recorded.forEach(({ id, accepted }) =>
-      expect(readme).toContain(`- ${id}: ${accepted ? "added" : "declined"} (`),
-    );
-    return Object.fromEntries(recorded.map(({ id, accepted }) => [id, accepted]));
-  };
-  const danger5 = ["--danger", "5"];
-  const danger8 = ["--danger", "8"];
-  const complexity5 = ["--complexity", "5"];
-  const complexity8 = ["--complexity", "8"];
-  const fastCheck = ["fast-check", "@fast-check/vitest"];
-  const withoutOxlint = {
-    dependencies: ["oxlint"],
-    scripts: { lint: undefined, check: "pnpm typecheck" },
-  };
-  const withoutVitest = {
-    dependencies: ["vitest"],
-    scripts: { test: undefined, check: "pnpm typecheck" },
-  };
-
-  it.each([
-    ["Oxlint", danger5, withoutOxlint, ["strict-lint"]],
-    ["Vitest", complexity8, withoutVitest, ["property-testing", "state-machine-testing"]],
-    ["oxlint-tsgolint", danger5, { dependencies: ["oxlint-tsgolint"] }, ["strict-lint"]],
-    ["@fast-check/vitest", complexity5, { dependencies: fastCheck }, ["property-testing"]],
-    [
-      "fast-check and @fast-check/vitest",
-      complexity8,
-      { dependencies: fastCheck },
-      ["property-testing", "state-machine-testing"],
-    ],
-  ])("says that %s took its checks along", async (_name, ratings, edit, gone) => {
-    const expectGone = async (project: string): Promise<void> => {
-      const accepted = await acceptedIn(project);
-      expect(gone.map((id) => accepted[id])).toEqual(gone.map(() => false));
-    };
-    const declining = [...ratings, "--without", gone.join(",")];
-    const declined = await edited(ratings, edit);
-    const { stdout } = await cli(declined, ...declining);
-    gone.forEach((id) => expect(stdout).toContain(`- ${id}: declined (`));
-    await expectGone(declined);
-    expect((await cli(declined, ...declining)).stdout).toContain("(0 files)");
-
-    const unrelated = await edited(ratings, edit);
-    await cli(unrelated, "--vagueness", "5");
-    await expectGone(unrelated);
-  });
-
-  it("says that Vitest took mutation testing along, although Stryker stays", async () => {
-    const project = await edited(danger8, withoutVitest);
-    await cli(project, "--vagueness", "5");
-
-    expect(await acceptedIn(project)).toMatchObject({
-      "strict-lint": true,
-      "mutation-testing": false,
-    });
-  });
-
-  it.each([
-    ["fast-check", { "property-testing": true, "state-machine-testing": false }],
-    ["@fast-check/vitest", { "property-testing": false, "state-machine-testing": true }],
-  ])("tells the two fast-check features apart when only %s is gone", async (name, expected) => {
-    const project = await edited(complexity8, { dependencies: [name] });
-    await cli(project, "--vagueness", "5");
-
-    expect(await acceptedIn(project)).toMatchObject(expected);
-  });
-
-  it("keeps state-machine testing declined when property testing brings fast-check back", async () => {
-    const project = await edited(complexity8, { dependencies: fastCheck });
-    const declining = [...complexity8, "--without", "state-machine-testing"];
-    const first = await cli(project, ...declining);
-    const expected = { "property-testing": true, "state-machine-testing": false };
-
-    expect(first.stdout).toContain("- state-machine-testing: declined (complexity 8)\n");
-    expect(await acceptedIn(project)).toMatchObject(expected);
-    expect((await cli(project, ...declining)).stdout).toContain("(0 files)");
-    await cli(project, "--vagueness", "5");
-    expect(await acceptedIn(project)).toMatchObject(expected);
-  });
-
-  it("says that the checks are back once Vitest is", async () => {
-    const project = await edited(complexity8, withoutVitest);
-    await cli(project, "--vagueness", "5");
-    await cli(project, "--features", "vitest");
-
-    expect(await acceptedIn(project)).toMatchObject({
-      "property-testing": true,
-      "state-machine-testing": true,
-    });
-  });
-
-  it.each([
-    ["pnpm dlx stryker run", true],
-    ["stryker run --concurrency 2", true],
-    ["npx stryker@10 run | tee mutation.log", true],
-    ["pnpm run mutate", true],
-    ["echo stryker is gone", false],
-    ["node scripts/mutate.js", false],
-  ])("after a merge, a kept mutation script %j without Stryker gives %s", async (script, stays) => {
-    const project = await edited(danger8, {
+    {
+      name: "Vitest",
+      ratings: ["--complexity", "8"],
+      scripts: ["test"],
+      dependencies: ["vitest", "fast-check", "@fast-check/vitest"],
+      features: ["vitest", "property-testing", "state-machine-testing"],
+      declined: ["property-testing", "state-machine-testing"],
+    },
+    {
+      name: "fast-check",
+      ratings: ["--complexity", "8"],
+      scripts: [],
+      dependencies: ["fast-check", "@fast-check/vitest"],
+      features: ["property-testing", "state-machine-testing"],
+      declined: ["property-testing", "state-machine-testing"],
+    },
+    {
+      name: "Stryker",
+      ratings: ["--danger", "8"],
+      scripts: ["mutation"],
       dependencies: ["@stryker-mutator/core", "@stryker-mutator/vitest-runner"],
-      scripts: { mutation: script, mutate: "stryker run" },
+      features: ["mutation-testing"],
+      declined: ["mutation-testing"],
+    },
+  ] as const;
+  type Removal = (typeof removals)[number];
+
+  /** A created project whose `package.json` no longer has the tool, and what that file now holds. */
+  const removedFrom = async ({ ratings, scripts, dependencies }: Removal) => {
+    const project = await created(...ratings);
+    const contents = await packageOf(project);
+    const remaining = without(contents.scripts, scripts);
+    const check = (contents.scripts["check"] ?? "")
+      .split(" && ")
+      .filter((command) => !scripts.some((script) => command === `pnpm ${script}`))
+      .join(" && ");
+    const edited: Package = {
+      ...contents,
+      scripts: { ...remaining, check },
+      devDependencies: without(contents.devDependencies, dependencies),
+    };
+    await writeFile(join(project, "package.json"), JSON.stringify(edited));
+    return { project, edited };
+  };
+  const expectRecorded = async (
+    project: string,
+    declined: readonly string[],
+    accepted: boolean,
+  ): Promise<void> => {
+    const { suggestions: recorded } = await manifestOf(project);
+    const readme = await read(project, "README.md");
+    declined.forEach((id) => {
+      expect(recorded).toContainEqual(expect.objectContaining({ id, accepted }));
+      expect(readme).toContain(`- ${id}: ${accepted ? "added" : "declined"} (`);
     });
-    await cli(project, "--vagueness", "5");
+  };
+  const expectStillRemoved = async (project: string, edited: Package): Promise<void> => {
+    const { scripts, devDependencies } = await packageOf(project);
+    expect(scripts).toEqual(edited.scripts);
+    expect(devDependencies).toEqual(edited.devDependencies);
+  };
 
-    expect(await acceptedIn(project)).toMatchObject({ "mutation-testing": stays });
+  it.each(removals)("still says that the CLI added what needs $name", async (removal) => {
+    const { project, edited } = await removedFrom(removal);
+    const { ratings, declined } = removal;
+    const { stdout } = await cli(project, ...ratings, "--without", declined.join(","));
+
+    declined.forEach((id) =>
+      expect(stdout).toContain(`- ${id}: declined, but an earlier command already added it (`),
+    );
+    await expectRecorded(project, declined, true);
+    await expectStillRemoved(project, edited);
   });
 
-  it.each([
-    ["strict-lint", danger5, { dependencies: ["oxlint"], scripts: { lint: "pnpm dlx oxlint ." } }],
-    [
-      "property-testing",
-      complexity5,
-      { dependencies: ["vitest"], scripts: { test: "npx vitest" } },
-    ],
-  ])("keeps %s when the user's own script starts its tool", async (id, ratings, edit) => {
-    const project = await edited(ratings, edit);
+  it.each(removals)("does not bring $name back in an unrelated merge", async (removal) => {
+    const { project, edited } = await removedFrom(removal);
     await cli(project, "--vagueness", "5");
 
-    expect(await acceptedIn(project)).toMatchObject({ [id]: true });
+    await expectRecorded(project, removal.declined, true);
+    await expectStillRemoved(project, edited);
   });
+
+  it.each(removals)(
+    "records $name as declined once the manifest leaves it out",
+    async (removal) => {
+      const { project, edited } = await removedFrom(removal);
+      const { ratings, features, declined } = removal;
+      const manifest = await manifestOf(project);
+      const kept = manifest.features.filter((id) => !features.some((feature) => feature === id));
+      expect(kept).toHaveLength(manifest.features.length - features.length);
+      await writeFile(join(project, manifestPath), JSON.stringify({ ...manifest, features: kept }));
+      const declining = [...ratings, "--without", declined.join(",")];
+      const { stdout } = await cli(project, ...declining);
+
+      declined.forEach((id) => expect(stdout).toContain(`- ${id}: declined (`));
+      await expectRecorded(project, declined, false);
+      await expectStillRemoved(project, edited);
+      expect((await cli(project, ...declining)).stdout).toContain("(0 files)");
+    },
+  );
 });
 
 describe("a preset merge after declining a check", () => {

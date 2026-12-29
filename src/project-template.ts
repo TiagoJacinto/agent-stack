@@ -179,16 +179,6 @@ export const toolSources: Readonly<
   stryker: { feature: "mutation-testing", dependency: "@stryker-mutator/core" },
 };
 
-/**
- * The package that shows that a check without a script of its own is still there. Property testing
- * also gets `fast-check`, but its tests import only `@fast-check/vitest`, which brings its own.
- */
-export const ownDependencies: Readonly<Partial<Record<FeatureId, string>>> = {
-  "strict-lint": "oxlint-tsgolint",
-  "property-testing": "@fast-check/vitest",
-  "state-machine-testing": "fast-check",
-};
-
 /** `tests` is false for an existing project without that folder, which ESLint refuses to lint. */
 export function projectChecks(
   selection: FeatureSelection,

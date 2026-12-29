@@ -229,7 +229,8 @@ export function readRatingRecord(
 
 /**
  * A new rating replaces that rating's value and suggestions. The others keep theirs, including
- * whether an instruction was accepted. A feature is accepted when the merged project has it.
+ * whether an instruction was accepted. A feature is accepted when the manifest lists it in `features`
+ * after the merge, also when the user has removed it by hand.
  */
 export function mergeRatingRecords(
   existing: RatingRecord | undefined,
@@ -286,7 +287,7 @@ export function ratingReport(
     if (!declined.has(id)) return accepted ? "added" : "not added";
     if (selected.includes(id)) return "declined, but still included as a dependency";
     const kept = final.suggestions.some((entry) => entry.id === id && entry.accepted);
-    return kept ? "declined, but the project already has it" : "declined";
+    return kept ? "declined, but an earlier command already added it" : "declined";
   };
   return [
     ...nothingSuggested(current.ratings),
