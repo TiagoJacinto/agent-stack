@@ -2330,6 +2330,30 @@ describe("scripts of an existing project", () => {
   );
 
   it.each([
+    ["oxlint", "oxlint src/", 0],
+    ["oxlint", "oxlint ./src/**", 0],
+    ["oxlint", "oxlint src/**/*.ts", 1],
+    ["oxlint", "oxlint src/*.ts", 1],
+    ["oxlint", "oxlint src/*.js", 1],
+    ["oxlint", "oxlint src/*/deep", 1],
+    ["oxfmt", "oxfmt --check src", 0],
+    ["oxfmt", "oxfmt --check src/*.ts", 1],
+    ["oxfmt", "oxfmt --check src '!src/deep/**'", 1],
+    ["eslint", 'eslint "src/**"', 0],
+    ["eslint", "eslint src/**/*.js", 1],
+    ["eslint", 'eslint "src/**/*.test.ts"', 1],
+    // Quoted, ESLint expands it itself and checks no deeper folder.
+    ["eslint", 'eslint "src/*"', 1],
+  ] as const)(
+    "takes only paths that cover the whole source: %s with %j",
+    async (feature, run, count) => {
+      const { notices } = await mergeScripts({ check: `tsc --noEmit && ${run}` }, [feature]);
+
+      expect(notices).toHaveLength(count);
+    },
+  );
+
+  it.each([
     ["stryker run --concurrency 2 stryker.config.mjs", 0],
     ["stryker run other.config.json", 1],
     ["stryker run --mutate src/a.ts", 1],

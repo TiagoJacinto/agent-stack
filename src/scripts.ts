@@ -17,8 +17,14 @@ interface Invocation {
   readonly accepts: (positionals: readonly string[], options: readonly string[]) => boolean;
 }
 
+/**
+ * Any other pattern may leave files out, and `!` always does. `src/**` reaches every folder both in
+ * the shell and in ESLint. `src/*` does not when it is quoted: ESLint then reads only `src` itself.
+ */
 const coversSource = (paths: readonly string[]): boolean =>
-  paths.length === 0 || paths.some((path) => /^(?:\.\/?|(?:\.\/)?src(?:\/(?:\*.*)?)?)$/.test(path));
+  !paths.some((path) => path.startsWith("!")) &&
+  (paths.length === 0 ||
+    paths.some((path) => /^(?:\.\/?|(?:\.\/)?src(?:\/(?:\*\*)?)?)$/.test(path)));
 
 const invocations: Readonly<Record<CheckTool, Invocation>> = {
   oxfmt: {
