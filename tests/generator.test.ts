@@ -1050,9 +1050,9 @@ describe("stricter checks", () => {
       oxlint: "^1.81.0",
       "oxlint-tsgolint": "^7.1.2000",
     });
-    expect(await read(directory, "oxlint.strict.ts")).toContain("typescript/no-floating-promises");
+    expect(await read(directory, "oxlint.strict.mjs")).toContain("typescript/no-floating-promises");
     expect(await read(directory, "oxlint.config.ts")).toBe(
-      'import { defineConfig } from "oxlint";\nimport strict from "./oxlint.strict.ts";\n\nexport default defineConfig({\n  extends: [strict],\n  options: { typeAware: true },\n});\n',
+      'import { defineConfig } from "oxlint";\nimport strict from "./oxlint.strict.mjs";\n\nexport default defineConfig({\n  extends: [strict],\n  options: { typeAware: true },\n});\n',
     );
   });
 
@@ -1089,7 +1089,7 @@ describe("stricter checks", () => {
     expect(readme).toContain("## What the checks catch");
     expect(readme).toContain("src/ids.ts");
     expect(readme).toContain("src/result.ts");
-    expect(readme).not.toContain("oxlint.strict.ts");
+    expect(readme).not.toContain("oxlint.strict.mjs");
     expect(await read(plain.directory, "README.md")).not.toContain("## What the checks catch");
   });
 
@@ -1100,7 +1100,7 @@ describe("stricter checks", () => {
     );
 
     expect(files).toEqual(
-      expect.arrayContaining(["src/ids.ts", "src/result.ts", "src/poll.ts", "oxlint.strict.ts"]),
+      expect.arrayContaining(["src/ids.ts", "src/result.ts", "src/poll.ts", "oxlint.strict.mjs"]),
     );
     const stryker = evaluateGeneratedModule<{ mutate: string[] }>(
       await read(directory, "stryker.config.mjs"),
@@ -1152,7 +1152,7 @@ describe("merging stricter checks", () => {
     });
 
     await expect(read(targetDirectory, "src/result.ts")).resolves.toContain("matchError");
-    await expect(read(targetDirectory, "oxlint.strict.ts")).resolves.toContain("defineConfig");
+    await expect(read(targetDirectory, "oxlint.strict.mjs")).resolves.toContain("defineConfig");
     for (const path of exampleFiles) {
       await expect(read(targetDirectory, path)).rejects.toThrow();
     }
@@ -1175,7 +1175,7 @@ describe("merging stricter checks", () => {
 
     const config = evaluateGeneratedModule<{ extends: object[]; options: object }>(
       await read(targetDirectory, "oxlint.config.ts"),
-      { ...generatedConfigModules, "./oxlint.strict.ts": { default: { id: "strict" } } },
+      { ...generatedConfigModules, "./oxlint.strict.mjs": { default: { id: "strict" } } },
     );
     expect(config.extends).toEqual([{ id: "strict" }]);
     expect(config.options).toEqual({ ...kept, typeAware: true });
@@ -1196,6 +1196,207 @@ describe("merging stricter checks", () => {
     expect(await read(targetDirectory, "oxlint.config.ts")).toBe(existing);
   });
 });
+
+describe("merging into configs that cannot be read literally", () => {
+  const lint = (before: string, body: string): string =>
+    `import { defineConfig } from "oxlint";\n${before}\nexport default defineConfig(${body});\n`;
+
+  it.each([
+    ["shorthand options", "const options = { denyWarnings: true };", "{ options }", "options"],
+    ["a spread that may supply options", "const base = {};", "{ ...base, rules: {} }", "options"],
+    ["a spread after options", "const base = {};", "{ options: {}, ...base }", "options"],
+    [
+      "a spread holding nested options",
+      "const ci = false;",
+      '{\n  ...(ci ? { options: { denyWarnings: true } } : {}),\n  rules: { "no-alert": "warn" },\n}',
+      "options",
+    ],
+    ["a spread call", "const preset = (a) => a;", "{ ...preset({ options: {} }) }", "options"],
+    [
+      "a shorthand typeAware",
+      "const typeAware = false;",
+      "{ options: { typeAware } }",
+      "options.typeAware",
+    ],
+    [
+      "a spread inside options",
+      "const shared = { typeAware: false };",
+      "{ options: { ...shared } }",
+      "options.typeAware",
+    ],
+  ])("reports %s and writes nothing", async (_name, before, body, path) => {
+    await expectConflict(
+      "oxlint.config.ts",
+      lint(before, body),
+      ["strict-lint"],
+      `oxlint.config.ts.${path}`,
+    );
+  });
+
+  it.each([
+    ["quoted keys", '{ "options": { "typeAware": true } }'],
+    ["a spread before options", "{ ...{}, options: { typeAware: true } }"],
+  ])("merges a config with %s", async (_name, body) => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(join(targetDirectory, "oxlint.config.ts"), lint("", body), "utf8");
+
+    await mergeProject({ targetDirectory, selection: createFeatureSelection(["strict-lint"]) });
+
+    expect(await read(targetDirectory, "oxlint.config.ts")).toContain("typeAware");
+  });
+
+  it("reports an existing declaration of strict", async () => {
+    await expectConflict(
+      "oxlint.config.ts",
+      lint('const strict = { rules: { eqeqeq: "error" } };', "{ extends: [strict] }"),
+      ["strict-lint"],
+      "oxlint.config.ts:import strict",
+    );
+  });
+
+  const stryker = (thresholds: string): string =>
+    `export default {\n  testRunner: "vitest",\n  ${thresholds}\n};\n`;
+
+  it.each([
+    ["adds a missing break", "thresholds: { high: 80, low: 60 },", 60],
+    ["keeps a stricter break", "thresholds: { break: 75 },", 75],
+    ["keeps a break of 60", "thresholds: { break: 60 }, // floor", 60],
+    ["adds missing thresholds", "", 60],
+  ])("%s", async (_name, thresholds, expected) => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(join(targetDirectory, "stryker.config.mjs"), stryker(thresholds), "utf8");
+    const selection = createFeatureSelection(["mutation-testing"]);
+
+    await mergeProject({ targetDirectory, selection });
+
+    const config = evaluateGeneratedModule<{ thresholds: { break: number } }>(
+      await read(targetDirectory, "stryker.config.mjs"),
+    );
+    expect(config.thresholds.break).toBe(expected);
+    expect(await read(targetDirectory, "stryker.config.mjs")).not.toMatch(/^\s*break: 60$/m);
+    expect((await mergeProject({ targetDirectory, selection })).files).toEqual([]);
+  });
+
+  it.each([
+    ["a lower break", "thresholds: { break: 50 },", "thresholds.break"],
+    ["a null break", "thresholds: { break: null },", "thresholds.break"],
+    ["a spread in thresholds", "thresholds: { ...shared },", "thresholds.break"],
+    ["shorthand thresholds", "thresholds,", "thresholds"],
+    ["a spread that may supply thresholds", "...shared,", "thresholds"],
+  ])("reports %s and writes nothing", async (_name, thresholds, path) => {
+    await expectConflict(
+      "stryker.config.mjs",
+      stryker(thresholds),
+      ["mutation-testing"],
+      `stryker.config.mjs.${path}`,
+    );
+  });
+
+  it("keeps edited starter files", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    await mergeProject({
+      targetDirectory,
+      selection: createFeatureSelection(["typed-errors", "strict-lint"]),
+    });
+    const edited = ["src/result.ts", "oxlint.strict.mjs", "oxlint.strict.d.mts"];
+    const contents = await Promise.all(
+      edited.map(async (path) => {
+        const content = `${await read(targetDirectory, path)}// mine\n`;
+        await writeFile(join(targetDirectory, path), content, "utf8");
+        return content;
+      }),
+    );
+
+    await mergeProject({
+      targetDirectory,
+      selection: createFeatureSelection(["typed-errors", "strict-lint", "strict-types"]),
+    });
+
+    await expect(Promise.all(edited.map((path) => read(targetDirectory, path)))).resolves.toEqual(
+      contents,
+    );
+  });
+
+  it("reports a src/result.ts without matchError", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    await mkdir(join(targetDirectory, "src"));
+    await writeFile(join(targetDirectory, "src/result.ts"), "// matchError\nexport {};\n", "utf8");
+
+    await expect(
+      mergeProject({ targetDirectory, selection: createFeatureSelection(["typed-errors"]) }),
+    ).rejects.toThrow("src/result.ts");
+  });
+
+  it("does not add jsdom when no example test is added", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+
+    await mergeProject({
+      targetDirectory,
+      selection: createFeatureSelection(["mutation-testing", "vite-react"]),
+    });
+
+    expect((await readPackage(targetDirectory)).devDependencies).not.toHaveProperty("jsdom");
+  });
+});
+
+describe("strict rules and the vendored plugin", () => {
+  const override = {
+    files: ["tools/oxlint/anti-slop/**"],
+    rules: { "typescript/switch-exhaustiveness-check": "off" },
+  };
+  const modules = { ...generatedConfigModules, "./oxlint.strict.mjs": { default: {} } };
+  const overrides = async (directory: string): Promise<unknown> =>
+    evaluateGeneratedModule<{ overrides?: unknown }>(
+      await read(directory, "oxlint.config.ts"),
+      modules,
+    ).overrides;
+
+  it("turns off only the failing rule for the vendored folder", async () => {
+    expect(await overrides((await generate(["strict-lint", "anti-slop"])).directory)).toEqual([
+      override,
+    ]);
+    for (const features of [
+      ["strict-lint"],
+      ["anti-slop"],
+      ["strict-lint", "anti-slop", "ultracite"],
+    ] as const) {
+      const { directory } = await generate(features);
+      expect(await read(directory, "oxlint.config.ts")).not.toContain("overrides");
+    }
+  });
+
+  it("keeps the user's overrides when merging", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(
+      join(targetDirectory, "oxlint.config.ts"),
+      'import { defineConfig } from "oxlint";\n\nexport default defineConfig({\n  overrides: [{ files: ["a/**"], rules: {} }],\n});\n',
+      "utf8",
+    );
+    const selection = createFeatureSelection(["strict-lint", "anti-slop"]);
+
+    await mergeProject({ targetDirectory, selection });
+
+    expect(await overrides(targetDirectory)).toEqual([{ files: ["a/**"], rules: {} }, override]);
+    expect((await mergeProject({ targetDirectory, selection })).files).toEqual([]);
+  });
+});
+
+async function expectConflict(
+  path: string,
+  existing: string,
+  features: Parameters<typeof createFeatureSelection>[0],
+  conflict: string,
+): Promise<void> {
+  const targetDirectory = await createTemporaryDirectory();
+  await writeFile(join(targetDirectory, path), existing, "utf8");
+
+  await expect(
+    mergeProject({ targetDirectory, selection: createFeatureSelection(features) }),
+  ).rejects.toThrow(conflict);
+
+  expect(await readdir(targetDirectory)).toEqual([path]);
+  expect(await read(targetDirectory, path)).toBe(existing);
+}
 
 async function generate(
   features: Parameters<typeof createFeatureSelection>[0],

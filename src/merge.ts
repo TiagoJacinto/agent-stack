@@ -62,11 +62,28 @@ export function reconcileFile(
     return reconciled(mergeWorkflow(existingContent, generatedContent));
   }
 
+  // Starters the user is expected to edit are theirs once they exist.
+  if (
+    relativePath === "oxlint.strict.mjs" ||
+    relativePath === "oxlint.strict.d.mts" ||
+    (relativePath === "src/result.ts" && exportsMatchError(existingContent))
+  ) {
+    return { content: existingContent, changed: false, conflicts: [] };
+  }
+
   return {
     content: existingContent,
     changed: false,
     conflicts: [relativePath],
   };
+}
+
+function exportsMatchError(content: string): boolean {
+  const code = removeComments(content);
+  return (
+    /\bexport\s+(?:(?:async\s+)?function\s+|(?:const|let|var)\s+)matchError\b/.test(code) ||
+    /\bexport\s*\{(?:[^}]*[\s,])?matchError\s*[,}]/.test(code)
+  );
 }
 
 function reconciled(content: string): Reconciliation {
@@ -355,6 +372,29 @@ function mergeOxlintConfig(existingContent: string, generatedContent: string): R
     return { content: existingContent, changed: false, conflicts: ["oxlint.config.ts"] };
   }
 
+  const generatedOverrides = topLevelProperty(
+    generatedContent,
+    configObjectOpen(generatedContent),
+    "overrides",
+  );
+  if (generatedOverrides !== undefined) {
+    const path = "oxlint.config.ts.overrides";
+    const overrides =
+      lookupProperty(merged, configObjectOpen(merged), "overrides").kind === "unknown"
+        ? { content: merged, conflicts: [path] }
+        : mergeArrayProperty(
+            merged,
+            "overrides",
+            arrayValueEntries(generatedOverrides.value.trim()),
+            configObjectOpen(merged),
+            path,
+          );
+    if (overrides.conflicts.length > 0) {
+      return { content: existingContent, changed: false, conflicts: overrides.conflicts };
+    }
+    merged = overrides.content;
+  }
+
   if (propertyObjectOpen(generatedContent, "options") !== undefined) {
     const typeAware = mergeTypeAware(merged);
     if (typeAware.conflicts.length > 0) {
@@ -366,24 +406,61 @@ function mergeOxlintConfig(existingContent: string, generatedContent: string): R
 }
 
 function mergeTypeAware(content: string): Reconciliation {
-  const options = topLevelProperty(content, configObjectOpen(content), "options");
-  if (options === undefined) {
+  const conflict = (path: string): Reconciliation => ({
+    content,
+    changed: false,
+    conflicts: [`oxlint.config.ts.${path}`],
+  });
+  const options = lookupProperty(content, configObjectOpen(content), "options");
+  if (options.kind === "unknown") return conflict("options");
+  if (options.kind === "absent") {
     return reconciled(insertConfigProperty(content, "options: { typeAware: true },"));
   }
 
-  const objectOpen = propertyObjectOpen(content, "options");
-  if (objectOpen === undefined) {
-    return { content, changed: false, conflicts: ["oxlint.config.ts.options"] };
-  }
+  const objectOpen = objectValueOpen(content, options.location);
+  if (objectOpen === undefined) return conflict("options");
 
-  const typeAware = topLevelProperty(content, objectOpen, "typeAware");
-  if (typeAware === undefined) {
+  const typeAware = lookupProperty(content, objectOpen, "typeAware");
+  if (typeAware.kind === "absent") {
     return reconciled(insertPropertyAt(content, objectOpen, "typeAware: true"));
   }
-
-  return typeAware.value.trim() === "true"
+  return typeAware.kind === "literal" && typeAware.location.value.trim() === "true"
     ? { content, changed: false, conflicts: [] }
-    : { content, changed: false, conflicts: ["oxlint.config.ts.options.typeAware"] };
+    : conflict("options.typeAware");
+}
+
+/** Gives an existing Stryker config a failing score, or says why that cannot be done safely. */
+function mergeThresholds(content: string): Reconciliation {
+  const conflict = (path: string): Reconciliation => ({
+    content,
+    changed: false,
+    conflicts: [`stryker.config.mjs.${path}`],
+  });
+  const unchanged: Reconciliation = { content, changed: false, conflicts: [] };
+  const thresholds = lookupProperty(content, configObjectOpen(content), "thresholds");
+  if (thresholds.kind === "unknown") return conflict("thresholds");
+  // The whole generated line, `break` included, is added with the other missing properties.
+  if (thresholds.kind === "absent") return unchanged;
+
+  const objectOpen = objectValueOpen(content, thresholds.location);
+  if (objectOpen === undefined) return conflict("thresholds");
+
+  const minimum = lookupProperty(content, objectOpen, "break");
+  if (minimum.kind === "absent") {
+    const objectClose = matchingDelimiter(content, objectOpen, "{", "}");
+    const body = content.slice(objectOpen + 1, objectClose).trim();
+    if (body.includes("\n")) {
+      return reconciled(insertPropertyAt(content, objectOpen, "break: 60"));
+    }
+    // A one-line object stays on one line, as a formatter would leave it.
+    const object = ["break: 60", body].filter(Boolean).join(", ");
+    return reconciled(
+      `${content.slice(0, objectOpen)}{ ${object} }${content.slice(objectClose + 1)}`,
+    );
+  }
+  return minimum.kind === "literal" && Number(minimum.location.value) >= 60
+    ? unchanged
+    : conflict("thresholds.break");
 }
 
 function mergeEslintConfig(existingContent: string, generatedContent: string): Reconciliation {
@@ -505,6 +582,11 @@ function mergeObjectConfig(existingContent: string, generatedContent: string): R
       conflicts.push(...result.conflicts);
       merged = result.content;
     }
+  }
+  if (topLevelProperty(generatedContent, configObjectOpen(generatedContent), "thresholds")) {
+    const thresholds = mergeThresholds(merged);
+    conflicts.push(...thresholds.conflicts);
+    merged = thresholds.content;
   }
   for (const line of generatedContent.split("\n")) {
     const match = /^\s{2}([A-Za-z][\w]*):\s*(.+),?$/.exec(line);
@@ -1001,6 +1083,22 @@ function appendYamlBlock(lines: readonly string[], block: string): string[] {
 
 type ImportBinding = { readonly local: string; readonly source: string };
 
+/** Whether the module declares `name` itself, so that importing it would declare it twice. */
+function declaresName(content: string, name: string): boolean {
+  const identifier = `${escapeRegExp(name)}(?![\\w$])`;
+  const topLevel = [...codeCharacters(content, 0, content.length)]
+    .filter(({ depth }) => depth === 0)
+    .map(({ character }) => character)
+    .join("");
+  return (
+    new RegExp(`\\b(?:const|let|var|function|class|enum)\\s+${identifier}`).test(topLevel) ||
+    new RegExp(
+      `^(?:export\\s+)?(?:const|let|var)\\s*[{[][^=]*(?<![\\w$])${identifier}[^=]*=`,
+      "m",
+    ).test(removeComments(content))
+  );
+}
+
 function mergeImports(
   existingContent: string,
   generatedContent: string,
@@ -1031,7 +1129,16 @@ function mergeImports(
           existingSources.has(binding.source),
       )
     ) {
-      if (!existingContent.includes(line)) missing.push(line);
+      if (!existingContent.includes(line)) {
+        missing.push(line);
+        conflicts.push(
+          ...bindings
+            .filter(
+              ({ local }) => !existingBindings.has(local) && declaresName(existingContent, local),
+            )
+            .map(({ local }) => `${artifact}:import ${local}`),
+        );
+      }
     }
   }
   if (conflicts.length > 0) {
@@ -1177,47 +1284,121 @@ type PropertyLocation = {
   readonly value: string;
 };
 
+/** A member of an object literal. Without a key, it could supply any property. */
+type ObjectMember = {
+  readonly key?: string;
+  /** Present only for a `key: value` member. */
+  readonly location?: PropertyLocation;
+};
+
+type PropertyLookup =
+  | { readonly kind: "literal"; readonly location: PropertyLocation }
+  | { readonly kind: "absent" }
+  | { readonly kind: "unknown" };
+
+/** What an object literal says about a property: its value, nothing, or nothing reliable. */
+function lookupProperty(content: string, objectOpen: number, property: string): PropertyLookup {
+  const last = objectMembers(content, objectOpen)
+    .filter(({ key }) => key === undefined || key === property)
+    .at(-1);
+  if (last === undefined) return { kind: "absent" };
+  return last.location === undefined
+    ? { kind: "unknown" }
+    : { kind: "literal", location: last.location };
+}
+
 function topLevelProperty(
   content: string,
   objectOpen: number,
   property: string,
 ): PropertyLocation | undefined {
-  if (objectOpen < 0) return undefined;
-  const objectClose = matchingDelimiter(content, objectOpen, "{", "}");
-  if (objectClose < 0) return undefined;
+  return objectMembers(content, objectOpen).find(
+    ({ key, location }) => key === property && location !== undefined,
+  )?.location;
+}
 
-  let cursor = objectOpen + 1;
-  while (cursor < objectClose) {
-    while (cursor < objectClose && /\s|,/.test(content[cursor] ?? "")) cursor += 1;
-    if (content.startsWith("//", cursor)) {
-      const lineEnd = content.indexOf("\n", cursor + 2);
-      cursor = lineEnd < 0 ? objectClose : lineEnd + 1;
-      continue;
-    }
-    if (content.startsWith("/*", cursor)) {
-      const commentEnd = content.indexOf("*/", cursor + 2);
-      cursor = commentEnd < 0 ? objectClose : commentEnd + 2;
-      continue;
-    }
-    const keyMatch = /^(?:(['"])(.*?)\1|([A-Za-z_$][\w$]*))\s*:/.exec(content.slice(cursor));
-    if (keyMatch === null) {
-      cursor += 1;
-      continue;
-    }
-    const key = keyMatch[2] ?? keyMatch[3] ?? "";
-    const valueStart = cursor + keyMatch[0].length;
+function objectMembers(content: string, objectOpen: number): readonly ObjectMember[] {
+  if (objectOpen < 0) return [];
+  const objectClose = matchingDelimiter(content, objectOpen, "{", "}");
+  if (objectClose < 0) return [];
+
+  const commas = [...codeCharacters(content, objectOpen + 1, objectClose)]
+    .filter(({ character, depth }) => character === "," && depth === 0)
+    .map(({ index }) => index);
+  const ends = [...commas, objectClose];
+  return ends.flatMap((end, position) => {
+    const start = position === 0 ? objectOpen + 1 : (ends[position - 1] ?? 0) + 1;
+    const leading = /^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(content.slice(start, end));
+    const memberStart = start + (leading?.[0].length ?? 0);
+    return memberStart < end ? [objectMember(content, memberStart, end, objectClose)] : [];
+  });
+}
+
+function objectMember(
+  content: string,
+  start: number,
+  end: number,
+  objectClose: number,
+): ObjectMember {
+  const member = content.slice(start, end);
+  const property = /^(?:(['"])(.*?)\1|([A-Za-z_$][\w$]*))\s*:/.exec(member);
+  if (property !== null) {
+    const valueStart = start + property[0].length;
     const valueEnd = expressionEnd(content, valueStart, objectClose);
-    if (key === property) {
-      return {
-        start: cursor,
+    return {
+      key: property[2] ?? property[3] ?? "",
+      location: {
+        start,
         end: valueEnd,
         valueStart,
         value: content.slice(valueStart, valueEnd),
-      };
-    }
-    cursor = valueEnd < objectClose ? valueEnd + 1 : objectClose;
+      },
+    };
   }
-  return undefined;
+
+  // A shorthand or a method names its key; a spread or a computed key does not.
+  const named = /^(?:(?:async|get|set)\s+)?\*?\s*([A-Za-z_$][\w$]*)\s*(?:\(|$)/.exec(
+    removeComments(member).trim(),
+  );
+  return named?.[1] === undefined ? {} : { key: named[1] };
+}
+
+function objectValueOpen(content: string, location: PropertyLocation): number | undefined {
+  let valueStart = location.valueStart;
+  while (/\s/.test(content[valueStart] ?? "")) valueStart += 1;
+  return content[valueStart] === "{" ? valueStart : undefined;
+}
+
+/** The characters outside comments, strings and regexes, with how deeply each is bracketed. */
+function* codeCharacters(
+  content: string,
+  start: number,
+  end: number,
+): Generator<{ readonly index: number; readonly character: string; readonly depth: number }> {
+  let depth = 0;
+  let quote = "";
+  for (let index = start; index < end; index += 1) {
+    const character = content[index] ?? "";
+    const pair = character + (content[index + 1] ?? "");
+    if (quote.length > 0) {
+      if (character === "\\") index += 1;
+      else if (character === quote) quote = "";
+    } else if (character === '"' || character === "'" || character === "`") {
+      quote = character;
+    } else if (pair === "//") {
+      const lineEnd = content.indexOf("\n", index);
+      index = lineEnd < 0 ? end : lineEnd - 1;
+    } else if (pair === "/*") {
+      const commentEnd = content.indexOf("*/", index + 2);
+      index = commentEnd < 0 ? end : commentEnd + 1;
+    } else if (character === "/" && isRegexStart(content, index)) {
+      index = regexLiteralEnd(content, index);
+    } else {
+      if ("}])".includes(character)) depth -= 1;
+      yield { index, character, depth };
+      if ("{[(".includes(character)) depth += 1;
+    }
+  }
 }
 
 function expressionEnd(content: string, start: number, limit: number): number {
@@ -1295,7 +1476,7 @@ function expressionEnd(content: string, start: number, limit: number): number {
 }
 
 function arrayValueEntries(value: string): string[] {
-  const body = removeArrayComments(value.trim().slice(1, -1));
+  const body = removeComments(value.trim().slice(1, -1));
   const entries: string[] = [];
   let start = 0;
   let curlyDepth = 0;
@@ -1334,7 +1515,7 @@ function arrayValueEntries(value: string): string[] {
   return entries;
 }
 
-function removeArrayComments(body: string): string {
+function removeComments(body: string): string {
   let result = "";
   let quote = "";
   let escaped = false;
@@ -1398,7 +1579,7 @@ function hasArrayComment(value: string): boolean {
 function appendArrayEntriesPreservingComments(value: string, additions: readonly string[]): string {
   const trimmedValue = value.trim();
   const body = trimmedValue.slice(1, -1);
-  const codeBody = removeArrayComments(body).trimEnd();
+  const codeBody = removeComments(body).trimEnd();
   const lastCodeIndex = codeBody.length - 1;
   const prefix = body.slice(0, Math.max(0, lastCodeIndex + 1));
   const suffix = body.slice(Math.max(0, lastCodeIndex + 1));
@@ -1671,11 +1852,8 @@ function moveTrailingComment(body: string): string {
 }
 
 function propertyObjectOpen(content: string, property: string): number | undefined {
-  const propertyLocation = topLevelProperty(content, configObjectOpen(content), property);
-  if (propertyLocation === undefined) return undefined;
-  let valueStart = propertyLocation.valueStart;
-  while (/\s/.test(content[valueStart] ?? "")) valueStart += 1;
-  return content[valueStart] === "{" ? valueStart : undefined;
+  const location = topLevelProperty(content, configObjectOpen(content), property);
+  return location === undefined ? undefined : objectValueOpen(content, location);
 }
 
 function matchingDelimiter(

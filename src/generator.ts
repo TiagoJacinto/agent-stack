@@ -35,7 +35,7 @@ export async function generateProject(options: GenerateProjectOptions): Promise<
   await ensureTargetDirectoryIsEmpty(directory);
 
   const projectName = normalizePackageName(basename(directory));
-  const files = projectFiles(projectName, options.selection);
+  const files = projectFiles(projectName, options.selection, { examples: true });
   await mkdir(directory, { recursive: true });
   await writeFiles(directory, files);
 
@@ -48,14 +48,9 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   await ensureTargetDirectoryExists(directory);
 
   const projectName = normalizePackageName(basename(directory));
-  const generatedFiles = projectFiles(projectName, options.selection);
-  const files = Object.fromEntries(
-    Object.entries(generatedFiles).filter(
-      ([relativePath]) => !mergeOnlyExclusions.has(relativePath),
-    ),
-  );
-  const instructions = await mergedInstructions(directory, generatedFiles);
-  const rating = await mergedRating(directory, generatedFiles, instructions);
+  const files = { ...projectFiles(projectName, options.selection, { examples: false }) };
+  const instructions = await mergedInstructions(directory, files);
+  const rating = await mergedRating(directory, files, instructions);
   if (rating !== undefined) {
     files["README.md"] = projectReadme(projectName, options.selection, rating);
   }
@@ -105,19 +100,6 @@ async function mergedRating(
   const { ratings, suggestions } = JSON.parse(merged) as Partial<RatingRecord>;
   return ratings === undefined ? undefined : { ratings, suggestions: suggestions ?? [] };
 }
-
-/** Example code, which a new project starts with and an existing project does not need. */
-const mergeOnlyExclusions = new Set([
-  "src/index.ts",
-  "src/ids.ts",
-  "src/ranking.ts",
-  "src/poll.ts",
-  "tests/index.test.ts",
-  "tests/ids.test.ts",
-  "tests/result.test.ts",
-  "tests/ranking.test.ts",
-  "tests/poll.test.ts",
-]);
 
 async function writeFiles(
   directory: string,

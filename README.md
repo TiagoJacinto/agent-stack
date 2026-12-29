@@ -8,7 +8,7 @@ Stricter checks can be added one by one: strict types (`strict-types`), strict l
 | --- | --- |
 | `strict-types` | Missing returns, fallthrough cases, and swapped kinds of ID. |
 | `strict-lint` | Unhandled promises, unsafe `any` values, and unhandled `switch` cases. |
-| `typed-errors` | A declared failure that is left unhandled. |
+| `typed-errors` | A declared failure that a `matchError` call leaves out. |
 | `property-testing` | A rule that breaks for an input no example covers. |
 | `state-machine-testing` | A transition the model forbids. |
 | `mutation-testing` | Tests that run code without checking it. |

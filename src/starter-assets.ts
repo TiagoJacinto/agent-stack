@@ -1,6 +1,11 @@
 /** Starter sources written into generated projects, keyed by their path there. */
 export const starterAssets = {
-  "oxlint.strict.ts": `import { defineConfig } from "oxlint";
+  "oxlint.strict.d.mts": `import type { OxlintConfig } from "oxlint";
+
+declare const strict: OxlintConfig;
+export default strict;
+`,
+  "oxlint.strict.mjs": `import { defineConfig } from "oxlint";
 
 export default defineConfig({
   rules: {

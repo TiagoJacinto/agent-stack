@@ -206,9 +206,9 @@ describe("without ratings", () => {
   it("leaves every generated file byte-identical", () => {
     const selection = createFeatureSelection(["agent-context", "vitest"]);
     const rated = { ...selection, rating: ratingRecord({}, selection.features, new Set()) };
-    const files = projectFiles("plain", rated);
+    const files = projectFiles("plain", rated, { examples: true });
 
-    expect(files).toEqual(projectFiles("plain", selection));
+    expect(files).toEqual(projectFiles("plain", selection, { examples: true }));
     expect(files["README.md"]).toMatch(/`\.agent-stack\/manifest\.json`\.\n$/);
     expect(files["AGENTS.md"]).toMatch(
       /Never weaken or remove a failing check merely to make it pass\.\n$/,
