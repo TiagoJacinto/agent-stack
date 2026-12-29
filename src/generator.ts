@@ -18,6 +18,7 @@ import {
   type Reconciliation,
 } from "./merge.js";
 import {
+  ownDependencies,
   packageScriptCommand,
   projectChecks,
   projectFiles,
@@ -31,7 +32,7 @@ import {
   readRatingRecord,
   type RatingRecord,
 } from "./ratings.js";
-import { missingChecks } from "./scripts.js";
+import { missingChecks, startsTool } from "./scripts.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -99,7 +100,13 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   const rating = mergeRatingRecords(
     installed?.rating,
     selection.mode === "features" ? selection.rating : undefined,
-    whole.features,
+    recordedAsPresent(recorded, {
+      present,
+      earlier,
+      selection,
+      removed,
+      rating: installed?.rating,
+    }),
   );
   const entries = await readdir(directory);
   const tests = { tests: entries.includes("tests") };
@@ -296,6 +303,61 @@ function removedFeatures(
         : generatedCheckCalls(scripts, earlier, script));
     return kept ? [] : [feature];
   });
+}
+
+/**
+ * The features to record as present: those selected now, and the earlier ones that `package.json`
+ * does not show to be gone. This decides what the ratings record, not what the merge writes.
+ */
+function recordedAsPresent(
+  recorded: FeatureSelection,
+  {
+    present,
+    earlier,
+    selection,
+    removed,
+    rating,
+  }: {
+    readonly present: PackageEntries;
+    readonly earlier: FeatureSelection;
+    readonly selection: FeatureSelection;
+    readonly removed: readonly FeatureId[];
+    readonly rating: RatingRecord | undefined;
+  },
+): readonly FeatureId[] {
+  // A tool without its dependency is still there when the user's own script starts it.
+  const started = projectChecks(earlier).flatMap(({ tool, script }) =>
+    tool !== "tsc" && startsTool(tool, present.scripts, script) ? [toolSources[tool].feature] : [],
+  );
+  const gone = (feature: FeatureId): boolean =>
+    removed.includes(feature) && !started.includes(feature);
+  return recorded.features.filter((feature) => {
+    if (selection.features.includes(feature)) return true;
+    const required = featureCatalog.find(({ id }) => id === feature)?.dependencies ?? [];
+    const dependency = ownDependencies[feature];
+    return (
+      ![feature, ...required].some(gone) &&
+      (dependency === undefined || present.dependencies.includes(dependency)) &&
+      !(feature === "state-machine-testing" && onlyPropertyTesting(present, rating))
+    );
+  });
+}
+
+/**
+ * Whether `fast-check` is there for property testing alone. A merge that selects property testing
+ * adds it again after the user removed state-machine testing, so the earlier record decides.
+ */
+function onlyPropertyTesting(
+  { dependencies }: PackageEntries,
+  rating: RatingRecord | undefined,
+): boolean {
+  const recordedAs = (id: FeatureId, accepted: boolean): boolean =>
+    rating?.suggestions.some((entry) => entry.id === id && entry.accepted === accepted) === true;
+  return (
+    dependencies.includes("@fast-check/vitest") &&
+    recordedAs("property-testing", true) &&
+    recordedAs("state-machine-testing", false)
+  );
 }
 
 /** A script that is exactly what earlier commands generated is replaced; any other is kept. */

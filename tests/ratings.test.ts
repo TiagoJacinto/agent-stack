@@ -551,6 +551,165 @@ describe("scripts after merging features that ratings suggest", () => {
   });
 });
 
+describe("the record after a check is removed by hand", () => {
+  interface Package {
+    readonly scripts: Record<string, string>;
+    readonly devDependencies: Record<string, string>;
+  }
+  const edited = async (
+    ratings: readonly string[],
+    {
+      dependencies = [],
+      scripts = {},
+    }: {
+      readonly dependencies?: readonly string[];
+      /** An undefined script is deleted. */
+      readonly scripts?: Readonly<Record<string, string | undefined>>;
+    },
+  ): Promise<string> => {
+    const project = await created(...ratings);
+    const contents: Package = JSON.parse(await read(project, "package.json"));
+    const devDependencies = Object.fromEntries(
+      Object.entries(contents.devDependencies).filter(([name]) => !dependencies.includes(name)),
+    );
+    await writeFile(
+      join(project, "package.json"),
+      JSON.stringify({
+        ...contents,
+        scripts: { ...contents.scripts, ...scripts },
+        devDependencies,
+      }),
+    );
+    return project;
+  };
+  const acceptedIn = async (project: string): Promise<Readonly<Record<string, boolean>>> => {
+    const { suggestions: recorded } = JSON.parse(await read(project, manifestPath)) as {
+      suggestions: readonly { id: string; accepted: boolean }[];
+    };
+    const readme = await read(project, "README.md");
+    recorded.forEach(({ id, accepted }) =>
+      expect(readme).toContain(`- ${id}: ${accepted ? "added" : "declined"} (`),
+    );
+    return Object.fromEntries(recorded.map(({ id, accepted }) => [id, accepted]));
+  };
+  const danger5 = ["--danger", "5"];
+  const danger8 = ["--danger", "8"];
+  const complexity5 = ["--complexity", "5"];
+  const complexity8 = ["--complexity", "8"];
+  const fastCheck = ["fast-check", "@fast-check/vitest"];
+  const withoutOxlint = {
+    dependencies: ["oxlint"],
+    scripts: { lint: undefined, check: "pnpm typecheck" },
+  };
+  const withoutVitest = {
+    dependencies: ["vitest"],
+    scripts: { test: undefined, check: "pnpm typecheck" },
+  };
+
+  it.each([
+    ["Oxlint", danger5, withoutOxlint, ["strict-lint"]],
+    ["Vitest", complexity8, withoutVitest, ["property-testing", "state-machine-testing"]],
+    ["oxlint-tsgolint", danger5, { dependencies: ["oxlint-tsgolint"] }, ["strict-lint"]],
+    ["@fast-check/vitest", complexity5, { dependencies: fastCheck }, ["property-testing"]],
+    [
+      "fast-check and @fast-check/vitest",
+      complexity8,
+      { dependencies: fastCheck },
+      ["property-testing", "state-machine-testing"],
+    ],
+  ])("says that %s took its checks along", async (_name, ratings, edit, gone) => {
+    const expectGone = async (project: string): Promise<void> => {
+      const accepted = await acceptedIn(project);
+      expect(gone.map((id) => accepted[id])).toEqual(gone.map(() => false));
+    };
+    const declining = [...ratings, "--without", gone.join(",")];
+    const declined = await edited(ratings, edit);
+    const { stdout } = await cli(declined, ...declining);
+    gone.forEach((id) => expect(stdout).toContain(`- ${id}: declined (`));
+    await expectGone(declined);
+    expect((await cli(declined, ...declining)).stdout).toContain("(0 files)");
+
+    const unrelated = await edited(ratings, edit);
+    await cli(unrelated, "--vagueness", "5");
+    await expectGone(unrelated);
+  });
+
+  it("says that Vitest took mutation testing along, although Stryker stays", async () => {
+    const project = await edited(danger8, withoutVitest);
+    await cli(project, "--vagueness", "5");
+
+    expect(await acceptedIn(project)).toMatchObject({
+      "strict-lint": true,
+      "mutation-testing": false,
+    });
+  });
+
+  it.each([
+    ["fast-check", { "property-testing": true, "state-machine-testing": false }],
+    ["@fast-check/vitest", { "property-testing": false, "state-machine-testing": true }],
+  ])("tells the two fast-check features apart when only %s is gone", async (name, expected) => {
+    const project = await edited(complexity8, { dependencies: [name] });
+    await cli(project, "--vagueness", "5");
+
+    expect(await acceptedIn(project)).toMatchObject(expected);
+  });
+
+  it("keeps state-machine testing declined when property testing brings fast-check back", async () => {
+    const project = await edited(complexity8, { dependencies: fastCheck });
+    const declining = [...complexity8, "--without", "state-machine-testing"];
+    const first = await cli(project, ...declining);
+    const expected = { "property-testing": true, "state-machine-testing": false };
+
+    expect(first.stdout).toContain("- state-machine-testing: declined (complexity 8)\n");
+    expect(await acceptedIn(project)).toMatchObject(expected);
+    expect((await cli(project, ...declining)).stdout).toContain("(0 files)");
+    await cli(project, "--vagueness", "5");
+    expect(await acceptedIn(project)).toMatchObject(expected);
+  });
+
+  it("says that the checks are back once Vitest is", async () => {
+    const project = await edited(complexity8, withoutVitest);
+    await cli(project, "--vagueness", "5");
+    await cli(project, "--features", "vitest");
+
+    expect(await acceptedIn(project)).toMatchObject({
+      "property-testing": true,
+      "state-machine-testing": true,
+    });
+  });
+
+  it.each([
+    ["pnpm dlx stryker run", true],
+    ["stryker run --concurrency 2", true],
+    ["npx stryker@10 run | tee mutation.log", true],
+    ["pnpm run mutate", true],
+    ["echo stryker is gone", false],
+    ["node scripts/mutate.js", false],
+  ])("after a merge, a kept mutation script %j without Stryker gives %s", async (script, stays) => {
+    const project = await edited(danger8, {
+      dependencies: ["@stryker-mutator/core", "@stryker-mutator/vitest-runner"],
+      scripts: { mutation: script, mutate: "stryker run" },
+    });
+    await cli(project, "--vagueness", "5");
+
+    expect(await acceptedIn(project)).toMatchObject({ "mutation-testing": stays });
+  });
+
+  it.each([
+    ["strict-lint", danger5, { dependencies: ["oxlint"], scripts: { lint: "pnpm dlx oxlint ." } }],
+    [
+      "property-testing",
+      complexity5,
+      { dependencies: ["vitest"], scripts: { test: "npx vitest" } },
+    ],
+  ])("keeps %s when the user's own script starts its tool", async (id, ratings, edit) => {
+    const project = await edited(ratings, edit);
+    await cli(project, "--vagueness", "5");
+
+    expect(await acceptedIn(project)).toMatchObject({ [id]: true });
+  });
+});
+
 describe("a preset merge after declining a check", () => {
   it.each([
     ["minimum", "exposure", "5", "gitleaks"],

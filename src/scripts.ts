@@ -157,6 +157,30 @@ function runs(tool: CheckTool, scripts: Scripts, script: string): boolean {
   return reachable(scripts, script).commands.some((command) => invokes(tool, command));
 }
 
+/**
+ * Whether a script starts a tool in any way, such as `pnpm dlx stryker run`, also when that may not
+ * check the whole project. Scripts that it calls count too.
+ */
+export function startsTool(
+  tool: CheckTool,
+  scripts: Scripts,
+  name: string,
+  callers: readonly string[] = [],
+): boolean {
+  if (!Object.hasOwn(scripts, name) || callers.includes(name)) return false;
+  return separateCommands(shellTokens(scripts[name] ?? "")).some((command) => {
+    const called = calledScript(command);
+    return called !== undefined && Object.hasOwn(scripts, called.name)
+      ? startsTool(tool, scripts, called.name, [...callers, name])
+      : !["echo", "printf"].includes(command[0] ?? "") &&
+          command.some((word) => programName(word) === tool);
+  });
+}
+
+/** `stryker` for `node_modules/.bin/stryker`, `stryker.js` and `stryker@10`. */
+const programName = (word: string): string =>
+  word.replace(/^.*\//, "").replace(/(?:\.[cm]?js|@.*)$/, "");
+
 function invokes(tool: CheckTool, command: Command): boolean {
   const [program = "", ...args] = withoutRunner(command);
   if (program.replace(/^(?:\.\/)?node_modules\/\.bin\//, "") !== tool) return false;
@@ -287,9 +311,13 @@ type Token = string | { readonly operator: string };
 
 /** The commands joined by `&&`, unless anything else joins them. */
 function chainedCommands(tokens: readonly Token[]): readonly Command[] | undefined {
-  const breaks = tokens.flatMap((token, index) => (typeof token === "string" ? [] : [index]));
   const onlyChained = tokens.every((token) => typeof token === "string" || token.operator === "&&");
-  if (!onlyChained) return undefined;
+  return onlyChained ? separateCommands(tokens) : undefined;
+}
+
+/** The commands between the operators, whatever these are. */
+function separateCommands(tokens: readonly Token[]): readonly Command[] {
+  const breaks = tokens.flatMap((token, index) => (typeof token === "string" ? [] : [index]));
   return [...breaks, tokens.length].map((end, index) =>
     tokens
       .slice(index === 0 ? 0 : (breaks[index - 1] ?? 0) + 1, end)
