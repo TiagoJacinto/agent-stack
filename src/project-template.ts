@@ -196,7 +196,11 @@ function packageJson(projectName: string, selection: FeatureSelection, examples:
   }
   if (has(selection, "oxlint")) {
     devDependencies.oxlint = "^1.81.0";
-    lintCommands.push(has(selection, "eslint") ? `oxlint ${lintTargets}` : "oxlint .");
+    const strictConfigs = "oxlint.config.ts oxlint.strict.mjs oxlint.strict.d.mts";
+    const oxlintTargets = has(selection, "strict-lint")
+      ? `${lintTargets} ${strictConfigs}`
+      : lintTargets;
+    lintCommands.push(has(selection, "eslint") ? `oxlint ${oxlintTargets}` : "oxlint .");
   }
   if (has(selection, "strict-lint")) devDependencies["oxlint-tsgolint"] = "^7.1.2000";
   if (has(selection, "eslint")) {
@@ -415,15 +419,6 @@ function oxlintConfig(selection: FeatureSelection): string {
     antiSlopPreset ? "antislop" : "",
     strict ? "strict" : "",
   ].filter(Boolean);
-  const properties = [
-    extended.length > 0 ? `  extends: [${extended.join(", ")}],` : "",
-    ultracite ? "  ignorePatterns: core.ignorePatterns," : "",
-    strict ? "  options: { typeAware: true }," : "",
-  ].filter(Boolean);
-
-  if (ultracite) {
-    return [...imports, "", "export default defineConfig({", ...properties, "});", ""].join("\n");
-  }
 
   const plugins = [
     has(selection, "anti-slop")
@@ -444,8 +439,13 @@ function oxlintConfig(selection: FeatureSelection): string {
       : [],
   ].flat();
 
-  const pluginProperty = plugins.length > 0 ? ["  jsPlugins: [", ...plugins, "  ],"] : [];
-  const body = [...properties, ...pluginProperty];
+  // Sorted by key, which Ultracite requires when it is added later.
+  const body = [
+    extended.length > 0 ? [`  extends: [${extended.join(", ")}],`] : [],
+    ultracite ? ["  ignorePatterns: core.ignorePatterns,"] : [],
+    !ultracite && plugins.length > 0 ? ["  jsPlugins: [", ...plugins, "  ],"] : [],
+    strict ? ["  options: { typeAware: true },"] : [],
+  ].flat();
   if (body.length === 0) return `${imports.join("\n")}\n\nexport default defineConfig({});\n`;
 
   return [...imports, "", "export default defineConfig({", ...body, "});", ""].join("\n");

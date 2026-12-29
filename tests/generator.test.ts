@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import * as typescript from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -1064,8 +1065,9 @@ describe("stricter checks", () => {
       "  extends: [core, antislop, strict],\n  ignorePatterns: core.ignorePatterns,\n  options: { typeAware: true },",
     );
     const vendoredConfig = await read(vendored.directory, "oxlint.config.ts");
-    expect(vendoredConfig).toContain("  extends: [strict],\n  options: { typeAware: true },");
-    expect(vendoredConfig).toContain('name: "anti-slop",');
+    expect(vendoredConfig).toContain(
+      '  extends: [strict],\n  jsPlugins: [\n    {\n      name: "anti-slop",\n      specifier: "./tools/oxlint/anti-slop/index.ts",\n    },\n  ],\n  options: { typeAware: true },\n',
+    );
   });
 
   it("adds the poll starter and fast-check for state-machine testing", async () => {
@@ -1652,7 +1654,7 @@ describe("merging into every way a config can be written", () => {
   it("reports a config whose brackets it cannot match", async () => {
     await expectConflict(
       "oxlint.config.ts",
-      oxlint('{ settings: { a: /* c */ /[}"]/ } }'),
+      oxlint("{ settings: { a: [} ] }"),
       ["strict-lint"],
       "oxlint.config.ts",
     );
@@ -1703,6 +1705,224 @@ describe("merging into every way a config can be written", () => {
       ["mutation-testing"],
       "stryker.config.mjs.thresholds.break",
     );
+  });
+});
+
+/** The keys of every object literal in a module, in source order. */
+function objectKeys(content: string): readonly (readonly string[])[] {
+  const collect = (node: typescript.Node): readonly (readonly string[])[] => {
+    const children: typescript.Node[] = [];
+    typescript.forEachChild(node, (child) => {
+      children.push(child);
+    });
+    const own = typescript.isObjectLiteralExpression(node)
+      ? [
+          node.properties.flatMap(({ name }) =>
+            name !== undefined &&
+            (typescript.isIdentifier(name) || typescript.isStringLiteral(name))
+              ? [name.text]
+              : [],
+          ),
+        ]
+      : [];
+    return [...own, ...children.flatMap(collect)];
+  };
+  return collect(
+    typescript.createSourceFile("config.ts", content, typescript.ScriptTarget.Latest, true),
+  );
+}
+
+function expectSortedKeys(content: string): void {
+  const keys = objectKeys(content);
+  expect(keys.length).toBeGreaterThan(0);
+  expect(keys).toEqual(keys.map((names) => [...names].sort()));
+}
+
+describe("configs that Ultracite's sort-keys rule accepts", () => {
+  const configs = async (directory: string): Promise<readonly string[]> => {
+    const paths = (await readdir(directory)).filter((path) =>
+      /^(?:oxlint\.config\.ts|oxlint\.strict\.mjs|stryker\.config\.mjs)$/.test(path),
+    );
+    return Promise.all(paths.map((path) => read(directory, path)));
+  };
+
+  it.each([
+    [["strict-lint", "ultracite"]],
+    [["strict-lint", "anti-slop"]],
+    [["strict-lint", "anti-slop", "ultracite", "mutation-testing"]],
+  ] as const)("generates sorted keys for %j", async (features) => {
+    const { directory } = await generate(features);
+
+    (await configs(directory)).forEach(expectSortedKeys);
+  });
+
+  it.each([
+    [["strict-lint"], ["ultracite"]],
+    [["ultracite"], ["strict-lint"]],
+    [["oxlint"], ["strict-lint", "ultracite"]],
+    [["strict-lint", "anti-slop"], ["ultracite"]],
+    [["anti-slop"], ["ultracite", "strict-lint"]],
+    [
+      ["ultracite", "anti-slop"],
+      ["strict-lint", "mutation-testing"],
+    ],
+  ] as const)("keeps keys sorted when %j is merged with %j", async (first, second) => {
+    const { directory } = await generate(first);
+    const selection = createFeatureSelection(second);
+
+    await mergeProject({ targetDirectory: directory, selection });
+
+    (await configs(directory)).forEach(expectSortedKeys);
+    expect((await mergeProject({ targetDirectory: directory, selection })).files).toEqual([]);
+  });
+
+  it("keeps the strict rules last when another preset is added after them", async () => {
+    const { directory } = await generate(["strict-lint"]);
+
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["ultracite", "anti-slop"]),
+    });
+
+    expect(await read(directory, "oxlint.config.ts")).toContain(
+      "extends: [core, antislop, strict],",
+    );
+  });
+
+  it("puts a new key in its place without moving the comments around it", async () => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(
+      join(targetDirectory, "oxlint.config.ts"),
+      'import { defineConfig } from "oxlint";\n\nexport default defineConfig({\n  // presets\n  extends: [], /* none */ // yet\n  // our rules\n  rules: {},\n});\n',
+      "utf8",
+    );
+
+    await mergeProject({ targetDirectory, selection: createFeatureSelection(["strict-lint"]) });
+
+    expect(await read(targetDirectory, "oxlint.config.ts")).toContain(
+      "  // presets\n  extends: [strict], /* none */ // yet\n  options: { typeAware: true },\n  // our rules\n  rules: {},\n",
+    );
+  });
+
+  it("lints its own config files when ESLint limits what Oxlint reads", async () => {
+    const { directory } = await generate(["strict-lint", "eslint"]);
+
+    expect((await readPackage(directory)).scripts.lint).toContain(
+      "oxlint src oxlint.config.ts oxlint.strict.mjs oxlint.strict.d.mts",
+    );
+  });
+});
+
+describe("merging configs with nested template literals", () => {
+  const vitest = (body: string): string =>
+    `import { defineConfig } from "vitest/config";\n\nconst sha = "abc";\n\nexport default defineConfig(${body});\n`;
+  const include = ["src/**/*.test.ts", "tests/**/*.test.ts"];
+
+  it.each([
+    {
+      name: "a define before the test object",
+      path: "vitest.config.ts",
+      features: ["vitest"],
+      existing: vitest(
+        '{\n  define: { __VERSION__: `"1.0.0${sha ? `+${sha}` : ""}"` },\n  test: {\n    globals: true,\n    include: ["src/**/*.test.ts"],\n  },\n}',
+      ),
+      expected: { define: { __VERSION__: '"1.0.0+abc"' }, test: { globals: true, include } },
+    },
+    {
+      name: "a test name",
+      path: "vitest.config.ts",
+      features: ["vitest"],
+      existing: vitest('{ test: { name: `unit${sha ? `-${sha}` : ""}`, globals: true } }'),
+      expected: {
+        test: { name: "unit-abc", globals: true, include: ["tests/**/*.test.ts"] },
+      },
+    },
+    {
+      name: "a function inside a template",
+      path: "vitest.config.ts",
+      features: ["vitest"],
+      existing: vitest('{ define: { x: `[${[sha].map((k) => `"${k}"`).join(",")}]` } }'),
+      expected: { define: { x: '["abc"]' }, test: { include: ["tests/**/*.test.ts"] } },
+    },
+    {
+      name: "Oxlint ignore patterns",
+      path: "oxlint.config.ts",
+      features: ["strict-lint"],
+      existing:
+        'import { defineConfig } from "oxlint";\nconst pkg = "a";\nexport default defineConfig({ ignorePatterns: [`packages/${pkg ? `${pkg}/` : ""}dist/**`] });\n',
+      expected: { extends: [{ id: "strict" }], ignorePatterns: ["packages/a/dist/**"] },
+    },
+    {
+      name: "a Stryker reporter before mutate",
+      path: "stryker.config.mjs",
+      features: ["mutation-testing"],
+      existing:
+        'const pkg = "a";\nexport default {\n  htmlReporter: { fileName: `reports/${pkg ? `${pkg}/` : ""}index.html` },\n  mutate: ["lib/**"],\n};\n',
+      expected: {
+        htmlReporter: { fileName: "reports/a/index.html" },
+        mutate: ["lib/**", "src/**/*.ts"],
+        thresholds: { break: 60, high: 80, low: 60 },
+      },
+    },
+    {
+      name: "a Stryker mutate entry",
+      path: "stryker.config.mjs",
+      features: ["mutation-testing"],
+      existing:
+        'const pkg = "a";\nexport default { mutate: [`packages/${pkg ? `${pkg}/` : ""}src/**/*.ts`] };\n',
+      expected: {
+        mutate: ["packages/a/src/**/*.ts", "src/**/*.ts"],
+        thresholds: { break: 60, high: 80, low: 60 },
+      },
+    },
+    {
+      name: "a bracket in a regex after a comment",
+      path: "oxlint.config.ts",
+      features: ["strict-lint"],
+      existing:
+        'import { defineConfig } from "oxlint";\nexport default defineConfig({ settings: { a: /* c */ /[}"]/ } });\n',
+      expected: { extends: [{ id: "strict" }], options: { typeAware: true } },
+    },
+  ] as const)("merges $name", async ({ path, features, existing, expected }) => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(join(targetDirectory, path), existing, "utf8");
+    const selection = createFeatureSelection(features);
+
+    await mergeProject({ targetDirectory, selection });
+
+    const merged = await read(targetDirectory, path);
+    expect(
+      evaluateGeneratedModule(merged, {
+        ...generatedConfigModules,
+        "./oxlint.strict.mjs": { default: { id: "strict" } },
+      }),
+    ).toMatchObject(expected);
+    expect((await mergeProject({ targetDirectory, selection })).files).toEqual([]);
+  });
+
+  it.each([
+    ["an export that chooses between configs", "sha ? defineConfig({}) : defineConfig({})"],
+    ["a shorthand test", "defineConfig({ test })"],
+  ])("reports %s and writes nothing", async (_name, exported) => {
+    await expectConflict(
+      "vitest.config.ts",
+      `import { defineConfig } from "vitest/config";\nconst sha = 1;\nconst test = {};\nexport default ${exported};\n`,
+      ["vitest"],
+      "vitest.config.ts:test",
+    );
+  });
+});
+
+describe("merging package.json", () => {
+  it("does not add empty dependencies, which pnpm refuses to install", async () => {
+    const { directory } = await generate(["oxlint"]);
+
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["ultracite"]),
+    });
+
+    expect(await readPackage(directory)).not.toHaveProperty("dependencies");
   });
 });
 

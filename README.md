@@ -68,7 +68,7 @@ Every preset generates `.agent-stack/shipping-gates.json`, a cumulative release 
 
 The generated project records and uses the package manager selected during interactive scaffolding. Preset scaffolding currently uses pnpm.
 
-Merge reconciles supported artifacts semantically: package scripts and dependencies by name, JSON configuration by key and array entry, linter imports and extensions, workflow triggers/jobs/steps, and Markdown inside `agent-stack` managed blocks. User-owned values are preserved; incompatible JSON values report the exact key and prevent all writes. Repeating the same merge is idempotent.
+Merge reconciles supported artifacts semantically: package scripts and dependencies by name, JSON configuration by key and array entry, linter imports and extensions, workflow triggers/jobs/steps, and Markdown inside `agent-stack` managed blocks. User-owned values are preserved; incompatible JSON values report the exact key and prevent all writes. A config that cannot be edited safely is also reported and prevents all writes. Repeating the same merge is idempotent.
 
 ## Publish to npm
 
