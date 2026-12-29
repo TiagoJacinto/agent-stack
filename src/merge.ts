@@ -1,3 +1,34 @@
+import type { Node, ObjectExpression } from "@babel/types";
+import { subset, validRange } from "semver";
+
+import {
+  appendMembers,
+  arrayLiteral,
+  configObject,
+  declaredNames,
+  defaultExport,
+  defineConfigCalls,
+  endOf,
+  exportedValues,
+  importStatements,
+  insertBefore,
+  insertProperty,
+  lineEnding,
+  lookupProperty,
+  namedMember,
+  objectLiteral,
+  objectMembers,
+  parseModule,
+  splice,
+  startOf,
+  stringValue,
+  textOf,
+  withoutTypes,
+  type ImportBinding,
+  type ImportStatement,
+  type Module,
+} from "./module-source.js";
+
 export interface Reconciliation {
   readonly content: string;
   readonly changed: boolean;
@@ -24,9 +55,6 @@ export function reconcileFile(
     return { content: existingContent, changed: false, conflicts: [] };
   }
 
-  if (relativePath === "package.json") {
-    return reconciled(mergePackageJson(existingContent, generatedContent));
-  }
   if (relativePath === "tsconfig.json" || relativePath === "tsconfig.build.json") {
     return mergeJsonFile(relativePath, existingContent, generatedContent);
   }
@@ -42,20 +70,23 @@ export function reconcileFile(
   if (relativePath.endsWith(".md")) {
     return reconciled(mergeMarkdown(existingContent, generatedContent));
   }
-  if (relativePath === "oxlint.config.ts") {
-    return mergeOxlintConfig(existingContent, generatedContent);
-  }
-  if (relativePath === "eslint.config.mjs") {
-    return mergeEslintConfig(existingContent, generatedContent);
-  }
-  if (relativePath === "vitest.config.ts") {
-    return mergeVitestConfig(existingContent, generatedContent);
-  }
-  if (relativePath === "stryker.config.mjs") {
-    return mergeObjectConfig(existingContent, generatedContent);
+  const mergeConfig = moduleMerges[relativePath];
+  if (mergeConfig !== undefined) {
+    return mergeModule(relativePath, existingContent, () =>
+      mergeConfig(existingContent, generatedContent),
+    );
   }
   if (relativePath === ".github/workflows/ci.yml") {
-    return reconciled(mergeWorkflow(existingContent, generatedContent));
+    return mergeCiWorkflow(existingContent, generatedContent);
+  }
+
+  // Starters the user is expected to edit are theirs once they exist.
+  if (
+    relativePath === "oxlint.strict.mjs" ||
+    relativePath === "oxlint.strict.d.mts" ||
+    (relativePath === "src/result.ts" && exportsMatchError(existingContent))
+  ) {
+    return { content: existingContent, changed: false, conflicts: [] };
   }
 
   return {
@@ -63,6 +94,24 @@ export function reconcileFile(
     changed: false,
     conflicts: [relativePath],
   };
+}
+
+const moduleMerges: Readonly<
+  Record<string, (existingContent: string, generatedContent: string) => Reconciliation>
+> = {
+  "oxlint.config.ts": mergeOxlintConfig,
+  "eslint.config.mjs": mergeEslintConfig,
+  "vitest.config.ts": mergeVitestConfig,
+  "stryker.config.mjs": mergeStrykerConfig,
+};
+
+function exportsMatchError(content: string): boolean {
+  try {
+    return exportedValues(parseModule(content)).includes("matchError");
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
 }
 
 function reconciled(content: string): Reconciliation {
@@ -86,7 +135,7 @@ function mergeJsonFile(
   };
 }
 
-function parseJsonObject(relativePath: string, content: string): JsonObject {
+export function parseJsonObject(relativePath: string, content: string): JsonObject {
   try {
     const normalized = removeJsonTrailingCommas(stripJsonComments(content));
     const parsed: unknown = JSON.parse(normalized);
@@ -206,12 +255,47 @@ function mergeJsonValue(
   return existing;
 }
 
-function mergePackageJson(existingContent: string, generatedContent: string): string {
+/** The oldest versions that run the strict rules, found by running them. */
+const strictLintVersions = { oxlint: ">=1.51.0", "oxlint-tsgolint": ">=0.14.1" } as const;
+
+/** Existing versions that cannot run the strict rules, or that allow one that cannot. */
+function strictLintConflicts(existing: JsonObject): readonly string[] {
+  return ["dependencies", "devDependencies"].flatMap((section) => {
+    const packages = existing[section];
+    if (!isJsonObject(packages)) return [];
+    return Object.entries(strictLintVersions).flatMap(([name, needed]) => {
+      const version = packages[name];
+      if (version === undefined || version === "latest") return [];
+      const range = typeof version === "string" ? validRange(version) : null;
+      return range !== null && subset(range, needed)
+        ? []
+        : [
+            `package.json.${section}.${name}: strict-lint needs ${needed}, found ${String(version)}`,
+          ];
+    });
+  });
+}
+
+/**
+ * Adds what is missing and keeps what exists, except the scripts for which `isGenerated` holds:
+ * those become the ones generated now.
+ */
+export function mergePackageJson(
+  existingContent: string,
+  generatedContent: string,
+  isGenerated: (name: string, script: JsonValue) => boolean,
+): Reconciliation {
   const existing = parseJsonObject("package.json", existingContent);
   const generated = parseJsonObject("package.json", generatedContent);
+  const strictLint =
+    isJsonObject(generated.devDependencies) &&
+    generated.devDependencies["oxlint-tsgolint"] !== undefined;
+  const conflicts = strictLint ? strictLintConflicts(existing) : [];
+  if (conflicts.length > 0) return conflicting(existingContent, ...conflicts);
   const merged: JsonObject = { ...generated, ...existing };
 
   for (const key of ["scripts", "dependencies", "devDependencies"]) {
+    if (merged[key] === undefined) continue;
     merged[key] = mergePreservingExistingValue(generated[key], existing[key]);
   }
 
@@ -220,8 +304,15 @@ function mergePackageJson(existingContent: string, generatedContent: string): st
   if (scripts?.test === "vitest run" && existingScripts?.test === undefined) {
     scripts.test = "vitest run --passWithNoTests";
   }
+  if (scripts && existingScripts && isJsonObject(generated.scripts)) {
+    const replaced = Object.entries(generated.scripts).filter(([name]) => {
+      const script = existingScripts[name];
+      return script !== undefined && isGenerated(name, script);
+    });
+    Object.assign(scripts, Object.fromEntries(replaced));
+  }
 
-  return `${JSON.stringify(merged, null, 2)}\n`;
+  return reconciled(`${JSON.stringify(merged, null, 2)}\n`);
 }
 
 function mergeManifest(existingContent: string, generatedContent: string): string {
@@ -292,185 +383,236 @@ function mergeMarkdown(existingContent: string, generatedContent: string): strin
   return `${existingContent.trimEnd()}\n\n${block}\n`;
 }
 
+type Entry = { readonly text: string; readonly key: string };
+type Locate = (module: Module) => ObjectExpression | undefined;
+
+/** Edits a config that is source code, or reports it when it cannot be read as a module. */
+function mergeModule(
+  relativePath: string,
+  existingContent: string,
+  merge: () => Reconciliation,
+): Reconciliation {
+  try {
+    const merged = merge();
+    return merged.conflicts.length === 0
+      ? merged
+      : { ...merged, content: existingContent, changed: false };
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return conflicting(existingContent, `${relativePath}: ${error.message}`);
+  }
+}
+
+function conflicting(content: string, ...conflicts: readonly string[]): Reconciliation {
+  return { content, changed: false, conflicts };
+}
+
 function mergeOxlintConfig(existingContent: string, generatedContent: string): Reconciliation {
-  const imports = mergeImports(existingContent, generatedContent, "oxlint.config.ts");
-  if (imports.conflicts.length > 0) {
-    return { content: existingContent, changed: false, conflicts: imports.conflicts };
-  }
-  let merged = imports.content;
-  if (!existingContent.includes("defineConfig(")) {
-    merged = merged.replace(/^import \{ defineConfig \} from "oxlint";\n?/m, "");
-  }
-  const generatedExtends = arrayEntries(generatedContent, "extends").map((entry) =>
-    resolveImportedIdentifier(entry, generatedContent, merged),
+  const existing = parseModule(existingContent);
+  const generated = parseModule(generatedContent);
+  const generatedConfig = configObject(generated);
+  const usesDefineConfig = defineConfigCalls(existing.program).length > 0;
+  const imports = mergeImports(
+    existing,
+    importStatements(generated).filter(
+      ({ bindings }) => usesDefineConfig || bindings.every(({ source }) => source !== "oxlint"),
+    ),
+    "oxlint.config.ts",
   );
-  if (generatedExtends.length > 0) {
-    const result = mergeArrayProperty(
-      merged,
-      "extends",
-      generatedExtends,
-      configObjectOpen(merged),
-      "oxlint.config.ts.extends",
+  if (imports.conflicts.length > 0) return imports;
+  if (configObject(parseModule(imports.content)) === undefined) {
+    return conflicting(existingContent, "oxlint.config.ts");
+  }
+
+  const presets = elementsOf(generated, namedMember(generatedConfig, "extends")?.value)
+    .map(({ text }) => resolveImportedIdentifier(text, generated, parseModule(imports.content)))
+    .map((text) => ({ text, key: text }));
+  const extended = mergeArrayProperty(
+    imports.content,
+    configObject,
+    "extends",
+    presets,
+    "oxlint.config.ts.extends",
+    isStrictPreset,
+  );
+  if (extended.conflicts.length > 0) return extended;
+
+  const plugins = mergePlugins(extended.content, pluginEntries(generated));
+  if (plugins.conflicts.length > 0) return plugins;
+
+  const content = addMissingProperties(plugins.content, generated, ["ignorePatterns"]);
+  return namedMember(generatedConfig, "options") === undefined
+    ? reconciled(content)
+    : mergeTypeAware(content);
+}
+
+/** The strict rules stay the last preset, so that no other one can turn them off. */
+function isStrictPreset(module: Module, node: Node): boolean {
+  return importStatements(module)
+    .flatMap(({ bindings }) => bindings)
+    .some(
+      ({ local, source }) =>
+        source === "./oxlint.strict.mjs" && node.type === "Identifier" && node.name === local,
     );
-    if (result.conflicts.length > 0) {
-      return { content: existingContent, changed: false, conflicts: result.conflicts };
-    }
-    merged = result.content;
+}
+
+function mergeTypeAware(content: string): Reconciliation {
+  const module = parseModule(content);
+  const config = configObject(module);
+  if (config === undefined) return conflicting(content, "oxlint.config.ts");
+  const options = lookupProperty(config, "options");
+  if (options.kind === "absent") {
+    return reconciled(
+      insertProperty(module, config, "options: { typeAware: true }", { ownLine: true }),
+    );
   }
 
-  const generatedPlugins = pluginEntries(generatedContent);
-  if (generatedPlugins.length > 0) {
-    const plugins = mergePlugins(merged, generatedPlugins);
-    if (plugins.conflicts.length > 0) {
-      return { content: existingContent, changed: false, conflicts: plugins.conflicts };
-    }
-    merged = plugins.content;
-  }
+  const object = options.kind === "literal" ? objectLiteral(options.value) : undefined;
+  if (object === undefined) return conflicting(content, "oxlint.config.ts.options");
 
-  const generatedIgnorePatterns = propertyLine(generatedContent, "ignorePatterns");
-  if (
-    generatedIgnorePatterns !== undefined &&
-    topLevelProperty(merged, configObjectOpen(merged), "ignorePatterns") === undefined
-  ) {
-    merged = insertConfigProperty(merged, generatedIgnorePatterns);
+  const typeAware = lookupProperty(object, "typeAware");
+  if (typeAware.kind === "absent") {
+    return reconciled(insertProperty(module, object, "typeAware: true"));
   }
+  const value = typeAware.kind === "literal" ? withoutTypes(typeAware.value) : undefined;
+  return value?.type === "BooleanLiteral" && value.value
+    ? reconciled(content)
+    : conflicting(content, "oxlint.config.ts.options.typeAware");
+}
 
-  if (!hasConfigObject(merged)) {
-    return { content: existingContent, changed: false, conflicts: ["oxlint.config.ts"] };
-  }
-  return reconciled(merged);
+/** Gives an existing Stryker config a failing score, or says why that cannot be done safely. */
+function mergeThresholds(content: string): Reconciliation {
+  const module = parseModule(content);
+  const config = configObject(module);
+  if (config === undefined) return conflicting(content, "stryker.config.mjs:export default");
+  const thresholds = lookupProperty(config, "thresholds");
+  // The whole generated property, `break` included, is added with the other missing ones.
+  if (thresholds.kind === "absent") return reconciled(content);
+
+  const object = thresholds.kind === "literal" ? objectLiteral(thresholds.value) : undefined;
+  if (object === undefined) return conflicting(content, "stryker.config.mjs.thresholds");
+
+  const minimum = lookupProperty(object, "break");
+  if (minimum.kind === "absent") return reconciled(insertProperty(module, object, "break: 60"));
+  const value = minimum.kind === "literal" ? withoutTypes(minimum.value) : undefined;
+  return value?.type === "NumericLiteral" && value.value >= 60
+    ? reconciled(content)
+    : conflicting(content, "stryker.config.mjs.thresholds.break");
 }
 
 function mergeEslintConfig(existingContent: string, generatedContent: string): Reconciliation {
-  const generatedImports = importLines(generatedContent);
-  if (generatedImports.length === 0)
-    return { content: existingContent, changed: false, conflicts: [] };
+  const generatedImports = importStatements(parseModule(generatedContent));
+  if (generatedImports.length === 0) return reconciled(existingContent);
 
-  const imports = mergeImports(existingContent, generatedContent, "eslint.config.mjs");
-  if (imports.conflicts.length > 0) {
-    return { content: existingContent, changed: false, conflicts: imports.conflicts };
-  }
-  let merged = imports.content;
+  const imports = mergeImports(parseModule(existingContent), generatedImports, "eslint.config.mjs");
+  if (imports.conflicts.length > 0) return imports;
 
-  const exportExpression = defaultExportExpression(merged);
-  if (exportExpression === undefined) {
-    return {
-      content: existingContent,
-      changed: false,
-      conflicts: ["eslint.config.mjs:export default"],
-    };
-  }
-
-  const expression = exportExpression.expression;
-  const coreLocals = importLines(merged)
-    .flatMap((line) => importBindings(line))
-    .filter((binding) => binding.source === "ultracite/eslint/core")
-    .map((binding) => binding.local);
+  const module = parseModule(imports.content);
+  const exported = defaultExport(module)?.declaration;
   if (
-    coreLocals.some(
-      (local) =>
-        expression.trim() === local ||
-        (expression.startsWith("[") &&
-          arrayValueEntries(expression).some((entry) => entry.trim() === local)),
-    )
+    exported === undefined ||
+    exported.type === "FunctionDeclaration" ||
+    exported.type === "ClassDeclaration" ||
+    exported.type === "TSDeclareFunction"
   ) {
-    return reconciled(merged);
+    return conflicting(existingContent, "eslint.config.mjs:export default");
   }
-  const coreLocal = coreLocals[0] ?? "core";
-  let replacement: string;
-  if (expression.startsWith("[")) {
-    const existingEntries = arrayValueEntries(expression);
-    const additions = [coreLocal];
-    const mergedValue = hasArrayComment(expression)
-      ? appendArrayEntriesPreservingComments(expression, additions)
-      : `[${[...existingEntries, ...additions].join(", ")}]`;
-    replacement = mergedValue;
-  } else {
-    replacement = `[${expression}, ${coreLocal}]`;
-  }
-  merged =
-    merged.slice(0, exportExpression.start) +
-    `export default ${replacement};` +
-    merged.slice(exportExpression.end);
-  return reconciled(merged);
+
+  const coreLocals = importStatements(module)
+    .flatMap(({ bindings }) => bindings)
+    .filter(({ source }) => source === "ultracite/eslint/core")
+    .map(({ local }) => local);
+  const isCore = (node: Node | null): boolean =>
+    node?.type === "Identifier" && coreLocals.includes(node.name);
+  const list = arrayLiteral(exported);
+  if (isCore(withoutTypes(exported)) || list?.elements.some(isCore))
+    return reconciled(module.content);
+
+  const core = coreLocals[0] ?? "core";
+  if (list !== undefined) return reconciled(appendMembers(module, list, [core]));
+  return reconciled(
+    module.content.slice(0, startOf(exported)) +
+      `[${textOf(module, exported)}, ${core}]` +
+      module.content.slice(endOf(exported)),
+  );
 }
 
 function mergeVitestConfig(existingContent: string, generatedContent: string): Reconciliation {
-  const imports = mergeImports(existingContent, generatedContent, "vitest.config.ts");
-  if (imports.conflicts.length > 0) {
-    return { content: existingContent, changed: false, conflicts: imports.conflicts };
+  const generated = parseModule(generatedContent);
+  const imports = mergeImports(
+    parseModule(existingContent),
+    importStatements(generated),
+    "vitest.config.ts",
+  );
+  if (imports.conflicts.length > 0) return imports;
+
+  const testObject: Locate = (module) =>
+    objectLiteral(namedMember(configObject(module), "test")?.value);
+  const include = elementsOf(generated, namedMember(testObject(generated), "include")?.value);
+  const module = parseModule(imports.content);
+  const config = configObject(module);
+  if (
+    config === undefined ||
+    (namedMember(config, "test") !== undefined && testObject(module) === undefined)
+  ) {
+    return conflicting(existingContent, "vitest.config.ts:test");
   }
-  let merged = imports.content;
-  const generatedInclude = arrayEntries(generatedContent, "include");
-  if (generatedInclude.length > 0) {
-    const testProperty = topLevelProperty(merged, configObjectOpen(merged), "test");
-    const testObject = propertyObjectOpen(merged, "test");
-    if (testObject === undefined && testProperty !== undefined) {
-      return { content: existingContent, changed: false, conflicts: ["vitest.config.ts:test"] };
-    }
-    if (testObject === undefined) {
-      merged = insertConfigProperty(
-        merged,
-        `test: {\n  include: [${generatedInclude.join(", ")}]\n}`,
-      );
-    }
-    const resolvedTestObject = propertyObjectOpen(merged, "test");
-    if (resolvedTestObject === undefined) {
-      return { content: existingContent, changed: false, conflicts: ["vitest.config.ts:test"] };
-    }
-    const result = mergeArrayProperty(
-      merged,
-      "include",
-      generatedInclude,
-      resolvedTestObject,
-      "vitest.config.ts:test.include",
+
+  if (testObject(module) === undefined) {
+    const entries = include.map(({ text }) => text).join(", ");
+    return reconciled(
+      insertProperty(module, config, `test: {\n  include: [${entries}],\n}`, { ownLine: true }),
     );
-    if (result.conflicts.length > 0) {
-      return { content: existingContent, changed: false, conflicts: result.conflicts };
-    }
-    merged = result.content;
   }
-  return reconciled(merged);
+  return mergeArrayProperty(
+    imports.content,
+    testObject,
+    "include",
+    include,
+    "vitest.config.ts:test.include",
+  );
 }
 
-function mergeObjectConfig(existingContent: string, generatedContent: string): Reconciliation {
-  const imports = mergeImports(existingContent, generatedContent, "stryker.config.mjs");
-  if (imports.conflicts.length > 0) {
-    return { content: existingContent, changed: false, conflicts: imports.conflicts };
+function mergeStrykerConfig(existingContent: string, generatedContent: string): Reconciliation {
+  if (configObject(parseModule(existingContent)) === undefined) {
+    return conflicting(existingContent, "stryker.config.mjs:export default");
   }
-  let merged = imports.content;
-  if (configObjectOpen(merged) < 0) {
-    return {
-      content: existingContent,
-      changed: false,
-      conflicts: ["stryker.config.mjs:export default"],
-    };
-  }
-  const conflicts: string[] = [];
-  for (const property of ["plugins", "reporters", "mutate"]) {
-    const entries = arrayEntries(generatedContent, property);
-    if (entries.length > 0) {
-      const result = mergeArrayProperty(
-        merged,
-        property,
-        entries,
-        configObjectOpen(merged),
-        `stryker.config.mjs.${property}`,
-      );
-      conflicts.push(...result.conflicts);
-      merged = result.content;
+  const generated = parseModule(generatedContent);
+  const generatedConfig = configObject(generated);
+  const merged = ["plugins", "reporters", "mutate"].reduce<Reconciliation>((previous, property) => {
+    const next = mergeArrayProperty(
+      previous.content,
+      configObject,
+      property,
+      elementsOf(generated, namedMember(generatedConfig, property)?.value),
+      `stryker.config.mjs.${property}`,
+    );
+    return { ...next, conflicts: [...previous.conflicts, ...next.conflicts] };
+  }, reconciled(existingContent));
+  const thresholds = mergeThresholds(merged.content);
+  const conflicts = [...merged.conflicts, ...thresholds.conflicts];
+  if (conflicts.length > 0) return conflicting(existingContent, ...conflicts);
+
+  const properties = objectMembers(generatedConfig).flatMap(({ key }) => key ?? []);
+  return reconciled(addMissingProperties(thresholds.content, generated, properties));
+}
+
+/** Copies the named properties of the generated config that the existing one does not have. */
+function addMissingProperties(
+  content: string,
+  generated: Module,
+  names: readonly string[],
+): string {
+  return names.reduce((merged, name) => {
+    const module = parseModule(merged);
+    const config = configObject(module);
+    const value = namedMember(configObject(generated), name)?.value;
+    if (config === undefined || value === undefined || namedMember(config, name) !== undefined) {
+      return merged;
     }
-  }
-  for (const line of generatedContent.split("\n")) {
-    const match = /^\s{2}([A-Za-z][\w]*):\s*(.+),?$/.exec(line);
-    if (match !== null && !hasProperty(merged, match[1] ?? "")) {
-      merged = insertConfigProperty(merged, line.trimEnd());
-    }
-  }
-  if (conflicts.length > 0) {
-    return { content: existingContent, changed: false, conflicts };
-  }
-  return reconciled(merged);
+    const property = `${name}: ${textOf(generated, value)}`;
+    return insertProperty(module, config, property, { ownLine: true });
+  }, content);
 }
 
 function normalizeInlineYamlSection(lines: string[], section: YamlSection): string[] {
@@ -496,6 +638,72 @@ function normalizeInlineYamlMapLine(line: string): string[] {
     `${indentation}${key}:${comment}`,
     ...inlineYamlProperties(value).map((entry) => `${indentation}  ${entry}`),
   ];
+}
+
+const workflowPath = ".github/workflows/ci.yml";
+
+function mergeCiWorkflow(existingContent: string, generatedContent: string): Reconciliation {
+  const generatedLines = generatedContent.split("\n");
+  const mutationStep = generatedLines.find(runsMutation);
+  if (mutationStep === undefined) {
+    return reconciled(mergeWorkflow(existingContent, generatedContent));
+  }
+  const otherSteps = generatedLines.filter((line) => line !== mutationStep).join("\n");
+  return addMutationStep(
+    mergeWorkflow(existingContent, otherSteps),
+    mutationStep.replace(/^\s*- run: /, ""),
+  );
+}
+
+/** Adds a step that runs `command` to the job that runs the checks, unless one already does. */
+export function addMutationStep(
+  existingContent: string | undefined,
+  command: string,
+): Reconciliation {
+  if (existingContent === undefined) {
+    return conflicting(
+      "",
+      `${workflowPath}: missing, so "${command}" cannot be added. Restore it, or remove github-actions from .agent-stack/manifest.json`,
+    );
+  }
+  if (existingContent.split("\n").some(runsMutation)) return reconciled(existingContent);
+
+  const child = (
+    parent: YamlSection | undefined,
+    indentation: number,
+    name: string,
+  ): YamlSection | undefined => {
+    const found = yamlSections(parent?.block ?? "", indentation).find(
+      (section) => section.name === name,
+    );
+    return parent && found
+      ? { ...found, start: parent.start + found.start, end: parent.start + found.end }
+      : undefined;
+  };
+  const jobs = yamlSections(existingContent, 0).find(({ name }) => name === "jobs");
+  const steps = child(child(jobs, 2, "verify"), 4, "steps");
+  const stepLines = steps?.block.split("\n").slice(1) ?? [];
+  const indentation = stepLines
+    .map((line) => /^(\s*)- /.exec(line)?.[1])
+    .find((found) => found !== undefined);
+  if (steps === undefined || indentation === undefined) {
+    return conflicting(existingContent, `${workflowPath}:jobs.verify.steps: add "${command}"`);
+  }
+
+  // Blank lines and comments after the last step belong to what follows it.
+  const lastLine = stepLines.findLastIndex(
+    (line) => line.trim().length > 0 && !line.trimStart().startsWith("#"),
+  );
+  const added = `${indentation}- run: ${command}${existingContent.includes("\r\n") ? "\r" : ""}`;
+  const lines = existingContent.split("\n").toSpliced(steps.start + lastLine + 2, 0, added);
+  return reconciled(lines.join("\n"));
+}
+
+function runsMutation(line: string): boolean {
+  if (/^\s*(?:-\s+)?name\s*:/.test(line)) return false;
+  return /\b(?:(?:pnpm|bun|npm|yarn)(?:\s+run)?\s+mutation|stryker\s+run)(?![\w:-])/.test(
+    line.replace(/(?:^|\s)#.*/, ""),
+  );
 }
 
 function mergeWorkflow(existingContent: string, generatedContent: string): string {
@@ -954,736 +1162,138 @@ function appendYamlBlock(lines: readonly string[], block: string): string[] {
   return result;
 }
 
-type ImportBinding = { readonly local: string; readonly source: string };
-
 function mergeImports(
-  existingContent: string,
-  generatedContent: string,
+  module: Module,
+  generatedImports: readonly ImportStatement[],
   artifact: string,
-): { readonly content: string; readonly conflicts: readonly string[] } {
-  const existingImportBindings = importLines(existingContent).flatMap((line) =>
-    importBindings(line),
-  );
-  const existingBindings = new Map(
-    existingImportBindings.map((binding) => [binding.local, binding.source] as const),
-  );
-  const existingSources = new Set(existingImportBindings.map((binding) => binding.source));
-  const missing: string[] = [];
-  const conflicts: string[] = [];
-  for (const line of importLines(generatedContent)) {
-    const bindings = importBindings(line);
-    for (const binding of bindings) {
-      const existingSource = existingBindings.get(binding.local);
-      if (existingSource !== undefined && existingSource !== binding.source) {
-        conflicts.push(`${artifact}:import ${binding.local}`);
-      }
-    }
-    if (
-      bindings.length === 0 ||
-      !bindings.every(
-        (binding) =>
-          existingBindings.get(binding.local) === binding.source ||
-          existingSources.has(binding.source),
-      )
-    ) {
-      if (!existingContent.includes(line)) missing.push(line);
-    }
-  }
-  if (conflicts.length > 0) {
-    return { content: existingContent, conflicts: [...new Set(conflicts)] };
-  }
-  if (missing.length === 0) return { content: existingContent, conflicts: [] };
-  const shebang = existingContent.startsWith("#!") ? `${existingContent.split("\n")[0]}\n` : "";
-  const body = shebang.length > 0 ? existingContent.slice(shebang.length) : existingContent;
-  return { content: `${shebang}${missing.join("\n")}\n${body}`, conflicts: [] };
+): Reconciliation {
+  const existing = importStatements(module).flatMap(({ bindings }) => bindings);
+  const declared = [...existing.map(({ local }) => local), ...declaredNames(module)];
+  const provided = (wanted: ImportBinding): boolean =>
+    existing.some(
+      (binding) =>
+        binding.source === wanted.source &&
+        (wanted.imported !== "default" || (binding.imported === "default" && !binding.typeOnly)),
+    );
+  const missing = generatedImports.filter(({ bindings }) => !bindings.every(provided));
+  const collides = ({ local, source }: ImportBinding): boolean =>
+    existing.some((binding) => binding.local === local && binding.source !== source);
+  const conflicts = [
+    ...generatedImports.flatMap(({ bindings }) => bindings.filter(collides)),
+    ...missing.flatMap(({ bindings }) => bindings.filter(({ local }) => declared.includes(local))),
+  ].map(({ local }) => `${artifact}:import ${local}`);
+  if (conflicts.length > 0) return conflicting(module.content, ...new Set(conflicts));
+  if (missing.length === 0) return reconciled(module.content);
+
+  const newLine = lineEnding(module.content);
+  const start = /^#!.*\n/.exec(module.content)?.[0].length ?? 0;
+  const added = missing.map(({ text }) => `${text};${newLine}`).join("");
+  const separator = existing.length === 0 ? newLine : "";
+  return reconciled(splice(module.content, start, added + separator));
 }
 
-function importLines(content: string): string[] {
-  const lines = content.split("\n");
-  const imports: string[] = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    if (!/^import\s/.test(lines[index]?.trim() ?? "")) continue;
-    let statement = lines[index]?.trim() ?? "";
-    while (!isCompleteImport(statement) && index + 1 < lines.length) {
-      index += 1;
-      statement += `\n${lines[index]?.trim() ?? ""}`;
-    }
-    if (isCompleteImport(statement)) imports.push(statement);
-  }
-  return imports;
-}
-
-function isCompleteImport(statement: string): boolean {
+function resolveImportedIdentifier(entry: string, generated: Module, merged: Module): string {
+  const bindings = (module: Module): readonly ImportBinding[] =>
+    importStatements(module).flatMap((statement) => statement.bindings);
+  const wanted = bindings(generated).find(({ local }) => local === entry);
   return (
-    /\bfrom\s+["'][^"']+["']\s*;?(?:\s*\/\/.*)?\s*$/.test(statement) ||
-    /^import\s+["'][^"']+["']\s*;?(?:\s*\/\/.*)?\s*$/.test(statement)
+    bindings(merged).find(
+      ({ imported, source, typeOnly }) =>
+        !typeOnly && source === wanted?.source && imported === wanted.imported,
+    )?.local ?? entry
   );
 }
 
-function importBindings(line: string): readonly ImportBinding[] {
-  const match = /^import\s+([\s\S]+?)\s+from\s+["']([^"']+)["']/.exec(line.trim());
-  if (match === null) return [];
-  const clause = match[1]?.trim() ?? "";
-  const source = match[2] ?? "";
-  const namedStart = clause.indexOf("{");
-  if (namedStart >= 0) {
-    const defaultClause = clause.slice(0, namedStart).replace(/,\s*$/, "").trim();
-    const namedClause = clause.slice(namedStart + 1, clause.lastIndexOf("}"));
-    const bindings: ImportBinding[] =
-      defaultClause.length > 0 ? [{ local: defaultClause, source }] : [];
-    return [
-      ...bindings,
-      ...namedClause
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter(Boolean)
-        .map((entry) => {
-          const parts = entry.split(/\s+as\s+/);
-          return { local: (parts[1] ?? parts[0] ?? "").trim(), source };
-        }),
-    ];
-  }
-  if (clause.startsWith("* as ")) return [{ local: clause.slice(5).trim(), source }];
-  const comma = clause.indexOf(",");
-  if (comma >= 0) {
-    const defaultBinding = clause.slice(0, comma).trim();
-    const remainder = clause.slice(comma + 1).trim();
-    return [
-      { local: defaultBinding, source },
-      ...(remainder.startsWith("* as ") ? [{ local: remainder.slice(5).trim(), source }] : []),
-    ];
-  }
-  return [{ local: clause, source }];
-}
-
-function resolveImportedIdentifier(
-  entry: string,
-  generatedContent: string,
-  mergedContent: string,
-): string {
-  const identifier = entry.trim();
-  const generatedBinding = importLines(generatedContent)
-    .flatMap((line) => importBindings(line))
-    .find((binding) => binding.local === identifier);
-  if (generatedBinding === undefined) return entry;
-  const mergedBinding = importLines(mergedContent)
-    .flatMap((line) => importBindings(line))
-    .find((binding) => binding.source === generatedBinding.source);
-  return mergedBinding?.local ?? entry;
-}
-
-function arrayEntries(content: string, property: string): string[] {
-  const match = new RegExp(`${escapeRegExp(property)}\\s*:\\s*\\[([\\s\\S]*?)\\]`).exec(content);
-  if (match === null) return [];
-  return arrayValueEntries(`[${match[1] ?? ""}]`);
+/** The entries of an array literal. Strings with the same value have the same key. */
+function elementsOf(module: Module, node: Node | undefined): readonly Entry[] {
+  return (arrayLiteral(node)?.elements ?? []).flatMap((element) => {
+    if (element === null) return [];
+    const text = textOf(module, element);
+    const string = stringValue(element);
+    return [{ text, key: string === undefined ? text : JSON.stringify(string) }];
+  });
 }
 
 function mergeArrayProperty(
   content: string,
+  locate: Locate,
   property: string,
-  generatedEntries: readonly string[],
-  objectOpen: number,
+  generatedEntries: readonly Entry[],
   conflictPath: string,
-): { readonly content: string; readonly conflicts: readonly string[] } {
-  if (objectOpen < 0) return { content, conflicts: [] };
-  const existingProperty = topLevelProperty(content, objectOpen, property);
-  if (existingProperty === undefined) {
-    return {
-      content: insertPropertyAt(
-        content,
-        objectOpen,
-        `${property}: [${generatedEntries.join(", ")}]`,
-      ),
-      conflicts: [],
-    };
-  }
-
-  const existingValue = existingProperty.value.trim();
-  if (!existingValue.startsWith("[") || !existingValue.endsWith("]")) {
-    return { content, conflicts: [conflictPath] };
-  }
-
-  const existingEntries = arrayValueEntries(existingValue);
-  const seen = new Set(existingEntries.map(normalizeArrayEntry));
-  const additions: string[] = [];
-  for (const entry of generatedEntries) {
-    const normalized = normalizeArrayEntry(entry);
-    if (seen.has(normalized)) continue;
-    seen.add(normalized);
-    additions.push(entry);
-  }
-  if (additions.length === 0) return { content, conflicts: [] };
-  const mergedValue = hasArrayComment(existingValue)
-    ? appendArrayEntriesPreservingComments(existingValue, additions)
-    : `[${[...existingEntries, ...additions].join(", ")}]`;
-  return {
-    content:
-      content.slice(0, existingProperty.start) +
-      `${property}: ${mergedValue}` +
-      content.slice(existingProperty.end),
-    conflicts: [],
-  };
-}
-
-type PropertyLocation = {
-  readonly start: number;
-  readonly end: number;
-  readonly valueStart: number;
-  readonly value: string;
-};
-
-function topLevelProperty(
-  content: string,
-  objectOpen: number,
-  property: string,
-): PropertyLocation | undefined {
-  if (objectOpen < 0) return undefined;
-  const objectClose = matchingDelimiter(content, objectOpen, "{", "}");
-  if (objectClose < 0) return undefined;
-
-  let cursor = objectOpen + 1;
-  while (cursor < objectClose) {
-    while (cursor < objectClose && /\s|,/.test(content[cursor] ?? "")) cursor += 1;
-    if (content.startsWith("//", cursor)) {
-      const lineEnd = content.indexOf("\n", cursor + 2);
-      cursor = lineEnd < 0 ? objectClose : lineEnd + 1;
-      continue;
-    }
-    if (content.startsWith("/*", cursor)) {
-      const commentEnd = content.indexOf("*/", cursor + 2);
-      cursor = commentEnd < 0 ? objectClose : commentEnd + 2;
-      continue;
-    }
-    const keyMatch = /^(?:(['"])(.*?)\1|([A-Za-z_$][\w$]*))\s*:/.exec(content.slice(cursor));
-    if (keyMatch === null) {
-      cursor += 1;
-      continue;
-    }
-    const key = keyMatch[2] ?? keyMatch[3] ?? "";
-    const valueStart = cursor + keyMatch[0].length;
-    const valueEnd = expressionEnd(content, valueStart, objectClose);
-    if (key === property) {
-      return {
-        start: cursor,
-        end: valueEnd,
-        valueStart,
-        value: content.slice(valueStart, valueEnd),
-      };
-    }
-    cursor = valueEnd < objectClose ? valueEnd + 1 : objectClose;
-  }
-  return undefined;
-}
-
-function expressionEnd(content: string, start: number, limit: number): number {
-  let curlyDepth = 0;
-  let bracketDepth = 0;
-  let parenDepth = 0;
-  let sawDelimiter = false;
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = start; index < limit; index += 1) {
-    const character = content[index];
-    const nextCharacter = content[index + 1];
-    if (lineComment) {
-      if (character === "\n") lineComment = false;
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") {
-        blockComment = false;
-        index += 1;
-      }
-      continue;
-    }
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) return index;
-      lineComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) return index;
-      blockComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === "/" && isRegexStart(content, index)) {
-      index = regexLiteralEnd(content, index);
-      continue;
-    }
-    if (character === "{") {
-      curlyDepth += 1;
-      sawDelimiter = true;
-    }
-    if (character === "}") curlyDepth -= 1;
-    if (character === "[") {
-      bracketDepth += 1;
-      sawDelimiter = true;
-    }
-    if (character === "]") bracketDepth -= 1;
-    if (character === "(") {
-      parenDepth += 1;
-      sawDelimiter = true;
-    }
-    if (character === ")") parenDepth -= 1;
-    if (sawDelimiter && curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
-      return index + 1;
-    }
-    if (character === "," && curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
-      return index;
-    }
-  }
-  return limit;
-}
-
-function arrayValueEntries(value: string): string[] {
-  const body = removeArrayComments(value.trim().slice(1, -1));
-  const entries: string[] = [];
-  let start = 0;
-  let curlyDepth = 0;
-  let bracketDepth = 0;
-  let parenDepth = 0;
-  let quote = "";
-  let escaped = false;
-
-  for (let index = 0; index < body.length; index += 1) {
-    const character = body[index];
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "{") curlyDepth += 1;
-    if (character === "}") curlyDepth -= 1;
-    if (character === "[") bracketDepth += 1;
-    if (character === "]") bracketDepth -= 1;
-    if (character === "(") parenDepth += 1;
-    if (character === ")") parenDepth -= 1;
-    if (character === "," && curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
-      const entry = body.slice(start, index).trim();
-      if (entry.length > 0) entries.push(entry);
-      start = index + 1;
-    }
-  }
-
-  const lastEntry = body.slice(start).trim();
-  if (lastEntry.length > 0) entries.push(lastEntry);
-  return entries;
-}
-
-function removeArrayComments(body: string): string {
-  let result = "";
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = 0; index < body.length; index += 1) {
-    const character = body[index];
-    const nextCharacter = body[index + 1];
-    if (lineComment) {
-      if (character === "\n") {
-        lineComment = false;
-        result += character;
-      } else {
-        result += " ";
-      }
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") {
-        blockComment = false;
-        result += "  ";
-        index += 1;
-      } else {
-        result += character === "\n" ? "\n" : " ";
-      }
-      continue;
-    }
-    if (quote.length > 0) {
-      result += character;
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      result += character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      lineComment = true;
-      result += "  ";
-      index += 1;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      blockComment = true;
-      result += "  ";
-      index += 1;
-      continue;
-    }
-    result += character;
-  }
-  return result;
-}
-
-function hasArrayComment(value: string): boolean {
-  return arrayCommentStart(value.trim().slice(1, -1)) >= 0;
-}
-
-function appendArrayEntriesPreservingComments(value: string, additions: readonly string[]): string {
-  const trimmedValue = value.trim();
-  const body = trimmedValue.slice(1, -1);
-  const codeBody = removeArrayComments(body).trimEnd();
-  const lastCodeIndex = codeBody.length - 1;
-  const prefix = body.slice(0, Math.max(0, lastCodeIndex + 1));
-  const suffix = body.slice(Math.max(0, lastCodeIndex + 1));
-  const separator = lastCodeIndex >= 0 && !codeBody.endsWith(",") ? "," : "";
-  return `[${prefix}${separator}${suffix}\n${additions.join(",\n")}\n]`;
-}
-
-function arrayCommentStart(body: string): number {
-  let quote = "";
-  let escaped = false;
-  for (let index = 0; index < body.length; index += 1) {
-    const character = body[index];
-    const nextCharacter = body[index + 1];
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (
-      (character === "/" && nextCharacter === "/") ||
-      (character === "/" && nextCharacter === "*")
-    ) {
-      return index;
-    }
-  }
-  return -1;
-}
-
-function normalizeArrayEntry(entry: string): string {
-  const trimmed = entry.trim();
-  const first = trimmed[0];
-  const last = trimmed.at(-1);
-  if (trimmed.length >= 2 && ((first === "'" && last === "'") || (first === '"' && last === '"'))) {
-    return trimmed.slice(1, -1).replace(/\\([\\'"`])/g, "$1");
-  }
-  return trimmed;
-}
-
-function mergePlugins(
-  content: string,
-  generatedPlugins: readonly { readonly name: string; readonly specifier: string }[],
+  /** Marks the entry that must stay behind every added one. */
+  isLast: (module: Module, node: Node) => boolean = () => false,
 ): Reconciliation {
-  const existingProperty = topLevelProperty(content, configObjectOpen(content), "jsPlugins");
-  if (existingProperty === undefined) {
-    const properties = ["jsPlugins: ["];
-    for (const plugin of generatedPlugins) {
-      properties.push(
-        "  {",
-        `    name: ${JSON.stringify(plugin.name)},`,
-        `    specifier: ${JSON.stringify(plugin.specifier)},`,
-        "  },",
-      );
-    }
-    properties.push("]");
-    return reconciled(insertConfigProperty(content, properties.join("\n")));
-  }
-
-  const existingValue = existingProperty.value.trim();
-  if (!existingValue.startsWith("[") || !existingValue.endsWith("]")) {
-    return { content, changed: false, conflicts: [] };
-  }
-
-  const existingPlugins = pluginEntries(existingValue);
-  const conflicts = generatedPlugins
-    .map((plugin) => {
-      const existing = existingPlugins.find(({ name }) => name === plugin.name);
-      if (existing === undefined || existing.specifier === plugin.specifier) return undefined;
-      return `oxlint.config.ts.jsPlugins.${plugin.name}.specifier`;
-    })
-    .filter((conflict): conflict is string => conflict !== undefined);
-  if (conflicts.length > 0) return { content, changed: false, conflicts };
-
-  const existingNames = existingPlugins.map(({ name }) => name);
-  const missing = generatedPlugins.filter((plugin) => !existingNames.includes(plugin.name));
-  if (missing.length === 0) return { content, changed: false, conflicts: [] };
-
-  const existingEntries = arrayValueEntries(existingValue);
-  const additions = missing.map(
-    (plugin) =>
-      `{ name: ${JSON.stringify(plugin.name)}, specifier: ${JSON.stringify(plugin.specifier)} }`,
-  );
-  const mergedValue = hasArrayComment(existingValue)
-    ? appendArrayEntriesPreservingComments(existingValue, additions)
-    : `[${[...existingEntries, ...additions].join(", ")}]`;
-  return reconciled(
-    content.slice(0, existingProperty.start) +
-      `jsPlugins: ${mergedValue}` +
-      content.slice(existingProperty.end),
-  );
-}
-
-function pluginEntries(content: string): { readonly name: string; readonly specifier: string }[] {
-  const trimmed = content.trim();
-  const array = trimmed.startsWith("[")
-    ? trimmed
-    : topLevelProperty(content, configObjectOpen(content), "jsPlugins")?.value.trim();
-  if (array === undefined || !array.startsWith("[") || !array.endsWith("]")) return [];
-
-  const plugins: { name: string; specifier: string }[] = [];
-  for (const entry of arrayValueEntries(array)) {
-    const name = /\bname\s*:\s*(["'])([^"']+)\1/.exec(entry)?.[2];
-    const specifier = /\bspecifier\s*:\s*(["'])([^"']+)\1/.exec(entry)?.[2] ?? "";
-    if (name !== undefined) plugins.push({ name, specifier });
-  }
-  return plugins;
-}
-
-function propertyLine(content: string, property: string): string | undefined {
-  return content
-    .split("\n")
-    .find((line) => new RegExp(`^\\s*${escapeRegExp(property)}\\s*:`).test(line));
-}
-
-function hasProperty(content: string, property: string): boolean {
-  return topLevelProperty(content, configObjectOpen(content), property) !== undefined;
-}
-
-function hasConfigObject(content: string): boolean {
-  return configObjectOpen(content) >= 0;
-}
-
-function configObjectOpen(content: string): number {
-  const defineConfig = codeIndexOf(content, "defineConfig({");
-  if (defineConfig >= 0) return defineConfig + "defineConfig(".length;
-
-  const defaultObject = codeIndexOf(content, "export default {");
-  if (defaultObject >= 0) return defaultObject + "export default ".length;
-  return -1;
-}
-
-type DefaultExportExpression = {
-  readonly start: number;
-  readonly end: number;
-  readonly expression: string;
-};
-
-function defaultExportExpression(content: string): DefaultExportExpression | undefined {
-  const exportIndex = codeIndexOf(content, "export default");
-  if (exportIndex < 0) return undefined;
-  const exportMatch = /^export\s+default\s+/.exec(content.slice(exportIndex));
-  if (exportMatch === null) return undefined;
-  const expressionStart = exportIndex + exportMatch[0].length;
-  let cursor = expressionStart;
-  while (/\s/.test(content[cursor] ?? "")) cursor += 1;
-
-  const firstCharacter = content[cursor];
-  if (firstCharacter === "[" || firstCharacter === "{") {
-    const close = matchingDelimiter(
-      content,
-      cursor,
-      firstCharacter,
-      firstCharacter === "[" ? "]" : "}",
+  const module = parseModule(content);
+  const object = locate(module);
+  if (object === undefined || generatedEntries.length === 0) return reconciled(content);
+  const existing = namedMember(object, property);
+  if (existing === undefined) {
+    const entries = generatedEntries.map(({ text }) => text).join(", ");
+    return reconciled(
+      insertProperty(module, object, `${property}: [${entries}]`, { ownLine: true }),
     );
-    if (close < 0) return undefined;
-    const end = content[close + 1] === ";" ? close + 2 : close + 1;
-    return {
-      start: exportIndex,
-      end,
-      expression: content.slice(cursor, close + 1),
-    };
   }
 
-  const expressionEnd = defaultExportStatementEnd(content, cursor);
-  return {
-    start: exportIndex,
-    end: content[expressionEnd] === ";" ? expressionEnd + 1 : expressionEnd,
-    expression: content.slice(cursor, expressionEnd).trim(),
-  };
+  const array = arrayLiteral(existing.value);
+  if (array === undefined) return conflicting(content, conflictPath);
+  const keys = elementsOf(module, array).map(({ key }) => key);
+  const additions = generatedEntries
+    .filter(({ key }) => !keys.includes(key))
+    .map(({ text }) => text);
+  const last = array.elements.find((element) => element !== null && isLast(module, element));
+  return reconciled(
+    last && additions.length > 0
+      ? insertBefore(module, array, last, additions)
+      : appendMembers(module, array, additions),
+  );
 }
 
-function defaultExportStatementEnd(content: string, start: number): number {
-  let curlyDepth = 0;
-  let bracketDepth = 0;
-  let parenDepth = 0;
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = start; index < content.length; index += 1) {
-    const character = content[index];
-    const nextCharacter = content[index + 1];
-    if (lineComment) {
-      if (character === "\n") lineComment = false;
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") blockComment = false;
-      continue;
-    }
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) return index;
-      lineComment = true;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) return index;
-      blockComment = true;
-      continue;
-    }
-    if (character === "/" && isRegexStart(content, index)) {
-      index = regexLiteralEnd(content, index);
-      continue;
-    }
-    if (character === "{") curlyDepth += 1;
-    if (character === "}") curlyDepth -= 1;
-    if (character === "[") bracketDepth += 1;
-    if (character === "]") bracketDepth -= 1;
-    if (character === "(") parenDepth += 1;
-    if (character === ")") parenDepth -= 1;
-    if (curlyDepth === 0 && bracketDepth === 0 && parenDepth === 0) {
-      if (character === ";" || character === "\n") return index;
-    }
+type Plugin = { readonly name: string; readonly specifier: string };
+
+function mergePlugins(content: string, generatedPlugins: readonly Plugin[]): Reconciliation {
+  const module = parseModule(content);
+  const config = configObject(module);
+  if (config === undefined || generatedPlugins.length === 0) return reconciled(content);
+
+  const existing = namedMember(config, "jsPlugins");
+  if (existing === undefined) {
+    const entries = generatedPlugins.map(
+      ({ name, specifier }) =>
+        `  {\n    name: ${JSON.stringify(name)},\n    specifier: ${JSON.stringify(specifier)},\n  },\n`,
+    );
+    return reconciled(
+      insertProperty(module, config, `jsPlugins: [\n${entries.join("")}]`, { ownLine: true }),
+    );
   }
-  return content.length;
+
+  const array = arrayLiteral(existing.value);
+  if (array === undefined) return conflicting(content, "oxlint.config.ts.jsPlugins");
+
+  const existingPlugins = pluginEntries(module);
+  const conflicts = generatedPlugins
+    .filter(({ name, specifier }) =>
+      existingPlugins.some((plugin) => plugin.name === name && plugin.specifier !== specifier),
+    )
+    .map(({ name }) => `oxlint.config.ts.jsPlugins.${name}.specifier`);
+  if (conflicts.length > 0) return conflicting(content, ...conflicts);
+
+  const additions = generatedPlugins
+    .filter(({ name }) => !existingPlugins.some((plugin) => plugin.name === name))
+    .map(
+      ({ name, specifier }) =>
+        `{ name: ${JSON.stringify(name)}, specifier: ${JSON.stringify(specifier)} }`,
+    );
+  return reconciled(appendMembers(module, array, additions));
 }
 
-function insertConfigProperty(content: string, property: string): string {
-  const objectOpen = configObjectOpen(content);
-  if (objectOpen >= 0) return insertPropertyAt(content, objectOpen, property);
-  return content;
-}
-
-function insertPropertyAt(content: string, openBrace: number, property: string): string {
-  const closeBrace = matchingDelimiter(content, openBrace, "{", "}");
-  if (closeBrace < 0) return content;
-  const body = content.slice(openBrace + 1, closeBrace);
-  const trimmedBody = body.trimEnd();
-  const safeBody = moveTrailingComment(trimmedBody);
-  const closeLineStart = content.lastIndexOf("\n", closeBrace) + 1;
-  const closeIndent = content.slice(closeLineStart, closeBrace).match(/^\s*/)?.[0] ?? "";
-  const propertyIndent = `${closeIndent}  `;
-  const normalizedProperty = property
-    .split("\n")
-    .map((line) => `${propertyIndent}${line.trim()}`)
-    .join("\n");
-  const trailingLine = safeBody.slice(safeBody.lastIndexOf("\n") + 1);
-  const separator =
-    safeBody.length === 0 || safeBody.endsWith(",") || arrayCommentStart(trailingLine) >= 0
-      ? ""
-      : ",";
-  const prefix = content.slice(0, openBrace + 1) + safeBody + separator + "\n";
-  return `${prefix}${normalizedProperty}\n${closeIndent}${content.slice(closeBrace)}`;
-}
-
-function moveTrailingComment(body: string): string {
-  const lineStart = body.lastIndexOf("\n") + 1;
-  const line = body.slice(lineStart);
-  const commentOffset = arrayCommentStart(line);
-  if (commentOffset < 0) return body;
-  const commentStart = lineStart + commentOffset;
-  const code = body.slice(0, commentStart).trimEnd();
-  const indentation = line.match(/^\s*/)?.[0] ?? "";
-  const separator = code.length === 0 || code.endsWith(",") ? "" : ",";
-  return `${code}${separator}\n${indentation}${body.slice(commentStart).trimStart()}`;
-}
-
-function propertyObjectOpen(content: string, property: string): number | undefined {
-  const propertyLocation = topLevelProperty(content, configObjectOpen(content), property);
-  if (propertyLocation === undefined) return undefined;
-  let valueStart = propertyLocation.valueStart;
-  while (/\s/.test(content[valueStart] ?? "")) valueStart += 1;
-  return content[valueStart] === "{" ? valueStart : undefined;
-}
-
-function matchingDelimiter(
-  content: string,
-  open: number,
-  openChar: string,
-  closeChar: string,
-): number {
-  let depth = 0;
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = open; index < content.length; index += 1) {
-    const character = content[index];
-    const nextCharacter = content[index + 1];
-    if (lineComment) {
-      if (character === "\n") lineComment = false;
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") blockComment = false;
-      continue;
-    }
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      lineComment = true;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      blockComment = true;
-      continue;
-    }
-    if (character === "/" && isRegexStart(content, index)) {
-      index = regexLiteralEnd(content, index);
-      continue;
-    }
-    if (character === openChar) depth += 1;
-    if (character === closeChar) {
-      depth -= 1;
-      if (depth === 0) return index;
-    }
-  }
-  return -1;
+function pluginEntries(module: Module): readonly Plugin[] {
+  const plugins = arrayLiteral(namedMember(configObject(module), "jsPlugins")?.value);
+  return (plugins?.elements ?? []).flatMap((element) => {
+    const plugin = objectLiteral(element);
+    const name = stringValue(namedMember(plugin, "name")?.value);
+    const specifier = stringValue(namedMember(plugin, "specifier")?.value) ?? "";
+    return name === undefined ? [] : [{ name, specifier }];
+  });
 }
 
 function uniqueJsonValues(values: readonly JsonValue[]): JsonValue[] {
@@ -1704,92 +1314,6 @@ function asJsonArray(value: JsonValue | undefined): JsonValue[] {
 
 function isJsonObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isRegexStart(content: string, index: number): boolean {
-  let previous = index - 1;
-  while (previous >= 0 && /\s/.test(content[previous] ?? "")) previous -= 1;
-  if (previous < 0) return true;
-  const character = content[previous] ?? "";
-  if ("=(:,[!&|?{};".includes(character)) return true;
-  return /\b(?:return|case|throw|else|typeof|void|delete|in|of)$/.test(
-    content.slice(0, previous + 1),
-  );
-}
-
-function regexLiteralEnd(content: string, start: number): number {
-  let escaped = false;
-  let characterClass = false;
-  for (let index = start + 1; index < content.length; index += 1) {
-    const character = content[index] ?? "";
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (character === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (character === "[") {
-      characterClass = true;
-      continue;
-    }
-    if (character === "]") {
-      characterClass = false;
-      continue;
-    }
-    if (character === "/" && !characterClass) return index;
-    if (character === "\n") return start;
-  }
-  return content.length - 1;
-}
-
-function codeIndexOf(content: string, needle: string): number {
-  let quote = "";
-  let escaped = false;
-  let lineComment = false;
-  let blockComment = false;
-  for (let index = 0; index < content.length; index += 1) {
-    const character = content[index] ?? "";
-    const nextCharacter = content[index + 1] ?? "";
-    if (lineComment) {
-      if (character === "\n") lineComment = false;
-      continue;
-    }
-    if (blockComment) {
-      if (character === "*" && nextCharacter === "/") {
-        blockComment = false;
-        index += 1;
-      }
-      continue;
-    }
-    if (quote.length > 0) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === quote) quote = "";
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "/") {
-      lineComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === "/" && nextCharacter === "*") {
-      blockComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === "/" && isRegexStart(content, index)) {
-      index = regexLiteralEnd(content, index);
-      continue;
-    }
-    if (content.startsWith(needle, index)) return index;
-  }
-  return -1;
 }
 
 function escapeRegExp(value: string): string {

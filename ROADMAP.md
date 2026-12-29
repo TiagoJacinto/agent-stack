@@ -11,6 +11,8 @@
 - Generated build, formatting, linting, typechecking, and Vitest commands.
 - CI dependency auditing and gitleaks secret scanning when selected.
 - Property-testing dependencies and mutation-testing configuration for High and Maximum.
+- Selectable strict types, strict linting, typed errors, and state-machine testing.
+- Mutation testing fails below a score of 60 and runs in its own CI step when GitHub Actions is selected.
 - Medium documented as the default production recommendation.
 
 ### Important limitation
@@ -46,7 +48,7 @@ The shipping policy is currently declarative. Most entries in `shipping-gates.js
 
 ### Phase 4: High-assurance gates
 
-- Wire property-based and mutation testing into required checks with thresholds.
+- Require property-based and mutation testing in shipping gates.
 - Add end-to-end, load, retry, failure, and concurrency tests.
 - Add automated WCAG checks, license checks, SBOM generation, and architectural boundaries.
 - Add stronger budgets, retry limits, and back-pressure for repeated rewrites.

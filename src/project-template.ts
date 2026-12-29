@@ -6,6 +6,7 @@ import {
   type PackageManager,
 } from "./catalog.js";
 import { antiSlopAssets } from "./anti-slop-assets.js";
+import { starterAssets } from "./starter-assets.js";
 
 const eslintSupportDependencies = {
   "@typescript-eslint/eslint-plugin": "^8.69.0",
@@ -32,9 +33,20 @@ const eslintSupportDependencies = {
 export function projectFiles(
   projectName: string,
   selection: FeatureSelection,
+  {
+    examples,
+    whole = selection,
+    scripts = projectScripts(whole),
+  }: {
+    /** Example code and its tests, which a new project starts with and a merge leaves out. */
+    readonly examples: boolean;
+    /** The selection together with what earlier commands added to the project. */
+    readonly whole?: FeatureSelection;
+    readonly scripts?: Readonly<Record<string, string>>;
+  },
 ): Readonly<Record<string, string>> {
   const files: Record<string, string> = {
-    "package.json": packageJson(projectName, selection),
+    "package.json": packageJson(projectName, selection, { examples, scripts }),
     "tsconfig.json": tsconfig(selection),
     ".gitignore": text`
       node_modules/
@@ -62,8 +74,10 @@ export function projectFiles(
       },
       include: ["src/**/*.ts"],
     });
-    files["src/index.ts"] = sourceEntryPoint();
+    if (examples) files["src/index.ts"] = sourceEntryPoint();
   }
+  Object.assign(files, checkFiles(selection));
+  if (examples) Object.assign(files, exampleFiles(selection));
 
   if (selection.mode === "preset") {
     files[".agent-stack/shipping-gates.json"] = shippingGatePolicy(selection);
@@ -80,13 +94,16 @@ export function projectFiles(
   }
   if (has(selection, "vitest")) {
     files["vitest.config.ts"] = vitestConfig(selection);
-    files["tests/index.test.ts"] = exampleTest(selection);
   }
   if (has(selection, "mutation-testing")) {
-    files["stryker.config.mjs"] = strykerConfig();
+    files["stryker.config.mjs"] = strykerConfig(selection);
   }
   if (has(selection, "github-actions")) {
-    files[".github/workflows/ci.yml"] = githubWorkflow(selection);
+    // A merge leaves the script out when the user has removed it.
+    files[".github/workflows/ci.yml"] = githubWorkflow(
+      selection,
+      Object.hasOwn(scripts, "mutation"),
+    );
   }
   if (has(selection, "gitleaks")) {
     files[".gitleaks.toml"] = text`
@@ -103,20 +120,139 @@ export function projectFiles(
   return files;
 }
 
-function packageJson(projectName: string, selection: FeatureSelection): string {
+/** The files a check does nothing without. */
+function checkFiles(selection: FeatureSelection): Readonly<Record<string, string>> {
+  return selectedStarters([
+    [has(selection, "strict-lint"), "oxlint.strict.mjs"],
+    [has(selection, "strict-lint"), "oxlint.strict.d.mts"],
+    [has(selection, "typed-errors"), "src/result.ts"],
+  ]);
+}
+
+function exampleFiles(selection: FeatureSelection): Readonly<Record<string, string>> {
+  const vitest = has(selection, "vitest");
+  return {
+    ...selectedStarters([
+      [has(selection, "strict-types"), "src/ids.ts"],
+      [has(selection, "strict-types") && vitest, "tests/ids.test.ts"],
+      [has(selection, "typed-errors") && vitest, "tests/result.test.ts"],
+      [has(selection, "property-testing"), "src/ranking.ts"],
+      [has(selection, "property-testing"), "tests/ranking.test.ts"],
+      [has(selection, "state-machine-testing"), "src/poll.ts"],
+      [has(selection, "state-machine-testing"), "tests/poll.test.ts"],
+    ]),
+    ...(vitest ? { "tests/index.test.ts": exampleTest(selection) } : {}),
+  };
+}
+
+function selectedStarters(
+  starters: readonly (readonly [boolean, keyof typeof starterAssets])[],
+): Readonly<Record<string, string>> {
+  return Object.fromEntries(
+    starters.flatMap(([selected, path]) => (selected ? [[path, starterAssets[path]]] : [])),
+  );
+}
+
+/** A command that checks the project, and the script that runs it. */
+export interface ProjectCheck {
+  readonly tool: "oxfmt" | "oxlint" | "eslint" | "tsc" | "vite" | "vitest" | "stryker";
+  readonly script: string;
+  readonly command: string;
+}
+
+/** The feature that brings each tool, and the package it needs. TypeScript is always there. */
+export const toolSources: Readonly<
+  Record<
+    Exclude<ProjectCheck["tool"], "tsc">,
+    { readonly feature: FeatureId; readonly dependency: string }
+  >
+> = {
+  oxfmt: { feature: "oxfmt", dependency: "oxfmt" },
+  oxlint: { feature: "oxlint", dependency: "oxlint" },
+  eslint: { feature: "eslint", dependency: "eslint" },
+  vite: { feature: "vite-react", dependency: "vite" },
+  vitest: { feature: "vitest", dependency: "vitest" },
+  stryker: { feature: "mutation-testing", dependency: "@stryker-mutator/core" },
+};
+
+/** `tests` is false for an existing project without that folder, which ESLint refuses to lint. */
+export function projectChecks(
+  selection: FeatureSelection,
+  { tests = true }: { readonly tests?: boolean } = {},
+): readonly ProjectCheck[] {
+  const lintTargets = [
+    "src",
+    ...(has(selection, "vitest") ? ["tests"] : []),
+    ...(has(selection, "vite-react") ? ["vite.config.ts"] : []),
+  ].join(" ");
+  const oxlintTargets = has(selection, "strict-lint")
+    ? `${lintTargets} oxlint.config.ts oxlint.strict.mjs oxlint.strict.d.mts`
+    : lintTargets;
+  const eslintOptions =
+    has(selection, "vitest") && !tests ? "--no-error-on-unmatched-pattern " : "";
+  const checks: readonly (readonly [boolean, ProjectCheck])[] = [
+    [
+      has(selection, "oxfmt"),
+      { tool: "oxfmt", script: "format:check", command: "oxfmt --check ." },
+    ],
+    [
+      has(selection, "oxlint"),
+      {
+        tool: "oxlint",
+        script: "lint",
+        command: has(selection, "eslint") ? `oxlint ${oxlintTargets}` : "oxlint .",
+      },
+    ],
+    [
+      has(selection, "eslint"),
+      { tool: "eslint", script: "lint", command: `eslint ${eslintOptions}${lintTargets}` },
+    ],
+    [true, { tool: "tsc", script: "typecheck", command: "tsc --noEmit" }],
+    [has(selection, "vite-react"), { tool: "vite", script: "build", command: "vite build" }],
+    [has(selection, "vitest"), { tool: "vitest", script: "test", command: "vitest run" }],
+    [
+      has(selection, "mutation-testing"),
+      { tool: "stryker", script: "mutation", command: "stryker run" },
+    ],
+  ];
+  return checks.flatMap(([selected, check]) => (selected ? [check] : []));
+}
+
+export function projectScripts(
+  selection: FeatureSelection,
+  options?: Parameters<typeof projectChecks>[1],
+): Readonly<Record<string, string>> {
+  const checks = projectChecks(selection, options);
+  const names = [...new Set(checks.map(({ script }) => script))];
+  return {
+    ...(has(selection, "vite-react")
+      ? { dev: "vite", build: "vite build", preview: "vite preview" }
+      : { dev: "tsx watch src/index.ts", build: "tsc -p tsconfig.build.json" }),
+    typecheck: "tsc --noEmit",
+    ...(has(selection, "oxfmt") ? { format: "oxfmt ." } : {}),
+    ...Object.fromEntries(
+      names.map((name) => [
+        name,
+        checks.flatMap(({ script, command }) => (script === name ? [command] : [])).join(" && "),
+      ]),
+    ),
+    // Mutation testing is too slow for `check`, so it has a CI step of its own.
+    check: names
+      .filter((name) => name !== "mutation")
+      .map((name) => packageScriptCommand(selection.packageManager, name))
+      .join(" && "),
+  };
+}
+
+function packageJson(
+  projectName: string,
+  selection: FeatureSelection,
+  {
+    examples,
+    scripts,
+  }: { readonly examples: boolean; readonly scripts: Readonly<Record<string, string>> },
+): string {
   const viteReact = has(selection, "vite-react");
-  const scripts: Record<string, string> = viteReact
-    ? {
-        dev: "vite",
-        build: "vite build",
-        preview: "vite preview",
-        typecheck: "tsc --noEmit",
-      }
-    : {
-        dev: "tsx watch src/index.ts",
-        build: "tsc -p tsconfig.build.json",
-        typecheck: "tsc --noEmit",
-      };
   const dependencies: Record<string, string> = viteReact
     ? { react: "^19.0.0", "react-dom": "^19.0.0" }
     : {};
@@ -125,13 +261,6 @@ function packageJson(projectName: string, selection: FeatureSelection): string {
     typescript: "^5.8.3",
   };
   if (!viteReact) devDependencies.tsx = "^4.20.3";
-  const checks: string[] = [];
-  const lintCommands: string[] = [];
-  const lintTargets = [
-    "src",
-    ...(has(selection, "vitest") ? ["tests"] : []),
-    ...(viteReact ? ["vite.config.ts"] : []),
-  ].join(" ");
 
   if (viteReact) {
     Object.assign(devDependencies, {
@@ -151,26 +280,14 @@ function packageJson(projectName: string, selection: FeatureSelection): string {
       devDependencies["oxc-transform-react"] = "^0.145.0";
     }
   }
-  if (has(selection, "oxfmt")) {
-    scripts.format = "oxfmt .";
-    scripts["format:check"] = "oxfmt --check .";
-    devDependencies.oxfmt = "^0.16.0";
-    checks.push(packageScriptCommand(selection.packageManager, "format:check"));
-  }
-  if (has(selection, "oxlint")) {
-    devDependencies.oxlint = "^1.81.0";
-    lintCommands.push(has(selection, "eslint") ? `oxlint ${lintTargets}` : "oxlint .");
-  }
+  if (has(selection, "oxfmt")) devDependencies.oxfmt = "^0.16.0";
+  if (has(selection, "oxlint")) devDependencies.oxlint = "^1.81.0";
+  if (has(selection, "strict-lint")) devDependencies["oxlint-tsgolint"] = "^7.1.2000";
   if (has(selection, "eslint")) {
     devDependencies.eslint = "^10.9.1";
-    lintCommands.push(`eslint ${lintTargets}`);
     if (has(selection, "ultracite")) {
       Object.assign(devDependencies, eslintSupportDependencies);
     }
-  }
-  if (lintCommands.length > 0) {
-    scripts.lint = lintCommands.join(" && ");
-    checks.push(packageScriptCommand(selection.packageManager, "lint"));
   }
   if (has(selection, "anti-slop") && !has(selection, "ultracite")) {
     devDependencies["@oxlint/plugins"] = "1.81.0";
@@ -179,24 +296,18 @@ function packageJson(projectName: string, selection: FeatureSelection): string {
     devDependencies.ultracite = "^7.10.8";
   }
 
-  checks.push(packageScriptCommand(selection.packageManager, "typecheck"));
-  if (viteReact) checks.push(packageScriptCommand(selection.packageManager, "build"));
-
-  if (has(selection, "vitest")) {
-    scripts.test = "vitest run";
-    devDependencies.vitest = viteReact ? "^4.1.0" : "^3.2.2";
-    checks.push(packageScriptCommand(selection.packageManager, "test"));
-  }
+  if (has(selection, "vitest")) devDependencies.vitest = viteReact ? "^4.1.0" : "^3.2.2";
   if (has(selection, "property-testing")) {
     devDependencies["@fast-check/vitest"] = "^0.3.0";
     devDependencies["fast-check"] = "^4.9.0";
   }
+  if (has(selection, "state-machine-testing")) devDependencies["fast-check"] = "^4.9.0";
   if (has(selection, "mutation-testing")) {
-    scripts.mutation = "stryker run";
+    // Only the example App test renders into a DOM.
+    if (viteReact && examples) devDependencies.jsdom = "^27.0.0";
     devDependencies["@stryker-mutator/core"] = "^10.0.0";
     devDependencies["@stryker-mutator/vitest-runner"] = "^10.0.0";
   }
-  scripts.check = checks.join(" && ");
 
   const packageContents: Record<string, unknown> = {
     name: projectName,
@@ -211,6 +322,16 @@ function packageJson(projectName: string, selection: FeatureSelection): string {
   if (viteReact) packageContents.dependencies = dependencies;
   return json(packageContents);
 }
+
+const strictCompilerOptions = {
+  allowUnreachableCode: false,
+  allowUnusedLabels: false,
+  noFallthroughCasesInSwitch: true,
+  noImplicitOverride: true,
+  noImplicitReturns: true,
+  noPropertyAccessFromIndexSignature: true,
+  noUncheckedSideEffectImports: true,
+} as const;
 
 function tsconfig(selection: FeatureSelection): string {
   const viteReact = has(selection, "vite-react");
@@ -230,6 +351,7 @@ function tsconfig(selection: FeatureSelection): string {
       strict: true,
       noUncheckedIndexedAccess: true,
       exactOptionalPropertyTypes: true,
+      ...(has(selection, "strict-types") ? strictCompilerOptions : {}),
       verbatimModuleSyntax: true,
       types,
       skipLibCheck: true,
@@ -349,26 +471,20 @@ function eslintConfig(selection: FeatureSelection): string {
 }
 
 function oxlintConfig(selection: FeatureSelection): string {
+  const ultracite = has(selection, "ultracite");
+  const strict = has(selection, "strict-lint");
+  const antiSlopPreset = ultracite && has(selection, "anti-slop");
   const imports = [
     'import { defineConfig } from "oxlint";',
-    has(selection, "ultracite") ? 'import core from "ultracite/oxlint/core";' : "",
-    has(selection, "ultracite") && has(selection, "anti-slop")
-      ? 'import antislop from "ultracite/oxlint/anti-slop";'
-      : "",
+    ultracite ? 'import core from "ultracite/oxlint/core";' : "",
+    antiSlopPreset ? 'import antislop from "ultracite/oxlint/anti-slop";' : "",
+    strict ? 'import strict from "./oxlint.strict.mjs";' : "",
   ].filter(Boolean);
-
-  if (has(selection, "ultracite")) {
-    const extendsValue = has(selection, "anti-slop") ? "core, antislop" : "core";
-    return [
-      ...imports,
-      "",
-      "export default defineConfig({",
-      `  extends: [${extendsValue}],`,
-      "  ignorePatterns: core.ignorePatterns,",
-      "});",
-      "",
-    ].join("\n");
-  }
+  const extended = [
+    ultracite ? "core" : "",
+    antiSlopPreset ? "antislop" : "",
+    strict ? "strict" : "",
+  ].filter(Boolean);
 
   const plugins = [
     has(selection, "anti-slop")
@@ -389,18 +505,16 @@ function oxlintConfig(selection: FeatureSelection): string {
       : [],
   ].flat();
 
-  if (plugins.length === 0) return `${imports.join("\n")}\n\nexport default defineConfig({});\n`;
+  // Sorted by key, which Ultracite requires when it is added later.
+  const body = [
+    extended.length > 0 ? [`  extends: [${extended.join(", ")}],`] : [],
+    ultracite ? ["  ignorePatterns: core.ignorePatterns,"] : [],
+    !ultracite && plugins.length > 0 ? ["  jsPlugins: [", ...plugins, "  ],"] : [],
+    strict ? ["  options: { typeAware: true },"] : [],
+  ].flat();
+  if (body.length === 0) return `${imports.join("\n")}\n\nexport default defineConfig({});\n`;
 
-  return [
-    ...imports,
-    "",
-    "export default defineConfig({",
-    "  jsPlugins: [",
-    ...plugins,
-    "  ],",
-    "});",
-    "",
-  ].join("\n");
+  return [...imports, "", "export default defineConfig({", ...body, "});", ""].join("\n");
 }
 
 function vitestConfig(selection: FeatureSelection): string {
@@ -431,18 +545,62 @@ function vitestConfig(selection: FeatureSelection): string {
   `;
 }
 
-function strykerConfig(): string {
+function strykerConfig(selection: FeatureSelection): string {
+  const mutate = has(selection, "vite-react")
+    ? '["src/**/*.ts", "src/**/*.tsx", "!src/main.tsx"]'
+    : '["src/**/*.ts"]';
   return text`
     export default {
-      mutate: ["src/**/*.ts"],
+      mutate: ${mutate},
       plugins: ["@stryker-mutator/vitest-runner"],
       reporters: ["clear-text", "html"],
       testRunner: "vitest",
+      thresholds: { break: 60, high: 80, low: 60 },
     };
   `;
 }
 
 function exampleTest(selection: FeatureSelection): string {
+  if (has(selection, "vite-react") && has(selection, "mutation-testing")) {
+    return text`
+      // @vitest-environment jsdom
+      import { act, createElement } from "react";
+      import { createRoot } from "react-dom/client";
+      import { renderToStaticMarkup } from "react-dom/server";
+      import { describe, expect, it, vi } from "vitest";
+
+      import { App } from "../src/App";
+
+      describe("App", () => {
+        it("renders the starter heading and count button", () => {
+          const markup = renderToStaticMarkup(createElement(App));
+          expect(markup).toContain("<h1>Vite + React</h1>");
+          expect(markup).toContain("Count is 0");
+        });
+
+        it("counts a click", () => {
+          vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+          const container = document.createElement("div");
+          const root = createRoot(container);
+
+          act(() => {
+            root.render(createElement(App));
+          });
+          act(() => {
+            container.querySelector("button")?.click();
+          });
+
+          expect(container.textContent).toContain("Count is 1");
+
+          act(() => {
+            root.unmount();
+          });
+          vi.unstubAllGlobals();
+        });
+      });
+    `;
+  }
+
   if (has(selection, "vite-react")) {
     return text`
       import { createElement } from "react";
@@ -461,8 +619,45 @@ function exampleTest(selection: FeatureSelection): string {
     `;
   }
 
+  if (has(selection, "mutation-testing"))
+    return `${greetingTest("describe, expect, it, vi")}${entryPointTest()}`;
+
+  return greetingTest();
+}
+
+function entryPointTest(): string {
+  return `
+const runAs = async (script: string) => {
+  const originalArguments = process.argv;
+  const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  process.argv = ["node", script];
+  vi.resetModules();
+
+  try {
+    await import("../src/index.js");
+    return [...write.mock.calls];
+  } finally {
+    process.argv = originalArguments;
+    write.mockRestore();
+  }
+};
+
+describe("running src/index.ts", () => {
+  it("prints a greeting when it is the entry point", async () => {
+    await expect(runAs("/app/src/index.ts")).resolves.toEqual([["Hello, agent!\\n"]]);
+    await expect(runAs("/app/dist/index.js")).resolves.toEqual([["Hello, agent!\\n"]]);
+  });
+
+  it("prints nothing when another script imports it", async () => {
+    await expect(runAs("/app/other.mjs")).resolves.toEqual([]);
+  });
+});
+`;
+}
+
+function greetingTest(names = "describe, expect, it"): string {
   return text`
-    import { describe, expect, it } from "vitest";
+    import { ${names} } from "vitest";
 
     import { greet } from "../src/index.js";
 
@@ -481,7 +676,7 @@ function exampleTest(selection: FeatureSelection): string {
   `;
 }
 
-function githubWorkflow(selection: FeatureSelection): string {
+function githubWorkflow(selection: FeatureSelection, mutation: boolean): string {
   const packageManagerSetup =
     selection.packageManager === "pnpm"
       ? [
@@ -516,6 +711,9 @@ function githubWorkflow(selection: FeatureSelection): string {
     `      - run: ${selection.packageManager} install --frozen-lockfile`,
     `      - run: ${selection.packageManager} check`,
   ];
+  if (mutation) {
+    lines.push(`      - run: ${packageScriptCommand(selection.packageManager, "mutation")}`);
+  }
   if (has(selection, "dependency-audit")) {
     lines.push(`      - run: ${selection.packageManager} audit --audit-level high`);
   }
@@ -532,6 +730,33 @@ function githubWorkflow(selection: FeatureSelection): string {
 function shippingGatePolicy(selection: Extract<FeatureSelection, { mode: "preset" }>): string {
   return json({ gates: shippingGates(selection) });
 }
+
+const checkDescriptions: readonly (readonly [FeatureId, string])[] = [
+  [
+    "strict-lint",
+    "Strict linting catches unhandled promises, unsafe `any` values and unhandled `switch` cases. Its rules are in `oxlint.strict.mjs`.",
+  ],
+  [
+    "strict-types",
+    "Strict types catch missing returns, fallthrough cases and swapped kinds of ID. New projects start with `src/ids.ts`.",
+  ],
+  [
+    "typed-errors",
+    "Typed errors catch a declared failure that a `matchError` call leaves out. The starter is `src/result.ts`.",
+  ],
+  [
+    "property-testing",
+    "Property-based testing catches a rule that breaks for an input no example covers. New projects start with `src/ranking.ts` and `tests/ranking.test.ts`.",
+  ],
+  [
+    "state-machine-testing",
+    "State-machine testing catches a transition the model forbids. New projects start with `src/poll.ts` and `tests/poll.test.ts`.",
+  ],
+  [
+    "mutation-testing",
+    "Mutation testing catches tests that run code without checking it, and fails below a score of 60. Its settings are in `stryker.config.mjs`.",
+  ],
+];
 
 function projectReadme(projectName: string, selection: FeatureSelection): string {
   const viteReact = has(selection, "vite-react");
@@ -557,6 +782,10 @@ function projectReadme(projectName: string, selection: FeatureSelection): string
   ]
     .filter(Boolean)
     .join("\n");
+  const caught = checkDescriptions
+    .flatMap(([feature, description]) => (has(selection, feature) ? [`- ${description}`] : []))
+    .join("\n");
+  const checksSection = caught.length > 0 ? `\n\n    ## What the checks catch\n\n${caught}` : "";
 
   return text`
     # ${projectName}
@@ -574,7 +803,7 @@ function projectReadme(projectName: string, selection: FeatureSelection): string
 
     ## Commands
 
-    ${commands}
+    ${commands}${checksSection}
 
     ## Shipping policy
 
@@ -640,7 +869,7 @@ function has(selection: FeatureSelection, feature: FeatureId): boolean {
   return selection.features.includes(feature);
 }
 
-function packageScriptCommand(packageManager: PackageManager, script: string): string {
+export function packageScriptCommand(packageManager: PackageManager, script: string): string {
   return packageManager === "bun" ? `bun run ${script}` : `pnpm ${script}`;
 }
 
