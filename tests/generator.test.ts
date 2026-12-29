@@ -1386,6 +1386,293 @@ describe("strict rules and the vendored plugin", () => {
   });
 });
 
+describe("merging into every way a config can be written", () => {
+  const modules = {
+    ...generatedConfigModules,
+    "./oxlint.strict.mjs": { default: { id: "strict" }, other: { id: "other" } },
+    x: { default: { strict: { id: "x" } } },
+  };
+  const oxlint = (body: string, before = ""): string =>
+    `import { defineConfig } from "oxlint";\nimport custom from "custom";\n${before}\nexport default defineConfig(${body});\n`;
+  const custom = { id: "custom-eslint" };
+  const strict = { id: "strict" };
+
+  // M stands for the member that is already there, `{ }` for the brackets around it.
+  const forms = [
+    "{}",
+    "{ }",
+    "{M}",
+    "{ M }",
+    "{ M, }",
+    "{ /* a */ }",
+    "{ /* a */ M }",
+    "{ M /* z */ }",
+    "{ M, /* z */ }",
+    "{ M /* y *//* z */ }",
+    "{ /* a\n   b */ M }",
+    "{ M // z\n  }",
+    "{ M, /* y */ // z\n  }",
+    "{ // a\n    M,\n  }",
+    "{\n    M\n  }",
+    "{\n    M,\n  }",
+    "{\n    M // z\n  }",
+    "{\n    M, // z\n  }",
+    "{\n    M, // z }\n    // ] \" ' `\n  }",
+    "{\n    M /* z\n    y */\n  }",
+    "{\n    // a, }\n  }",
+    "{\n    /* a */ M,\n    /* z */ }",
+    "{\n    M }",
+  ];
+
+  const sites = [
+    {
+      site: "the Oxlint config",
+      path: "oxlint.config.ts",
+      feature: "strict-lint",
+      member: "rules: {}",
+      existing: (form: string) => oxlint(form),
+      expected: (kept: boolean) => ({
+        ...(kept ? { rules: {} } : {}),
+        extends: [strict],
+        options: { typeAware: true },
+      }),
+    },
+    {
+      site: "options",
+      path: "oxlint.config.ts",
+      feature: "strict-lint",
+      member: "denyWarnings: true",
+      existing: (form: string) => oxlint(`{\n  options: ${form},\n}`),
+      expected: (kept: boolean) => ({
+        extends: [strict],
+        options: { ...(kept ? { denyWarnings: true } : {}), typeAware: true },
+      }),
+    },
+    {
+      site: "extends",
+      path: "oxlint.config.ts",
+      feature: "strict-lint",
+      member: "custom",
+      existing: (form: string) =>
+        oxlint(`{\n  extends: ${form.replace(/^\{/, "[").replace(/\}$/, "]")} // after\n}`),
+      expected: (kept: boolean) => ({
+        extends: [...(kept ? [custom] : []), strict],
+        options: { typeAware: true },
+      }),
+    },
+    {
+      site: "thresholds",
+      path: "stryker.config.mjs",
+      feature: "mutation-testing",
+      member: "high: 80",
+      existing: (form: string) => `export default {\n  thresholds: ${form},\n};\n`,
+      expected: (kept: boolean) => ({
+        thresholds: { break: 60, ...(kept ? { high: 80 } : {}) },
+        testRunner: "vitest",
+      }),
+    },
+    {
+      site: "the Stryker config",
+      path: "stryker.config.mjs",
+      feature: "mutation-testing",
+      member: "concurrency: 2",
+      existing: (form: string) => `export default ${form};\n`,
+      expected: (kept: boolean) => ({
+        ...(kept ? { concurrency: 2 } : {}),
+        thresholds: { break: 60, high: 80, low: 60 },
+        testRunner: "vitest",
+      }),
+    },
+  ] as const;
+
+  const mergeTwice = async (
+    path: string,
+    existing: string,
+    feature: "strict-lint" | "mutation-testing",
+  ): Promise<string> => {
+    const targetDirectory = await createTemporaryDirectory();
+    await writeFile(join(targetDirectory, path), existing, "utf8");
+    const selection = createFeatureSelection([feature]);
+
+    await mergeProject({ targetDirectory, selection });
+    const merged = await read(targetDirectory, path);
+    expect((await mergeProject({ targetDirectory, selection })).files).toEqual([]);
+    return merged;
+  };
+  // Strings are matched too, so that a glob such as "src/**/*.ts" is not read as a comment.
+  const comments = (content: string): readonly string[] =>
+    (content.match(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(["'`])(?:\\.|(?!\1)[\s\S])*\1/g) ?? []).filter(
+      (token) => token.startsWith("/"),
+    );
+
+  it.each(
+    sites.flatMap((site) =>
+      forms.flatMap((form) =>
+        ["\n", "\r\n"].map((lineEnd) => ({
+          ...site,
+          name: `${site.site} written as ${JSON.stringify(form.replaceAll("\n", lineEnd))}`,
+          form,
+          lineEnd,
+        })),
+      ),
+    ),
+  )("$name", async ({ path, feature, member, existing, expected, form, lineEnd }) => {
+    const content = existing(form.replace("M", member)).replaceAll("\n", lineEnd);
+
+    const merged = await mergeTwice(path, content, feature);
+
+    expect(evaluateGeneratedModule(merged, modules)).toMatchObject(expected(form.includes("M")));
+    expect(comments(merged)).toEqual(comments(content));
+    if (lineEnd === "\r\n") expect(merged).not.toMatch(/(?<!\r)\n/);
+  });
+
+  it("keeps the layout of the object it adds to", async () => {
+    const thresholds = (form: string): string => `  thresholds: ${form},\n`;
+    const merge = (form: string): Promise<string> =>
+      mergeTwice(
+        "stryker.config.mjs",
+        `export default {\n${thresholds(form)}};\n`,
+        "mutation-testing",
+      );
+
+    expect(await merge("{\n    high: 80, // our target\n  }")).toContain(
+      thresholds("{\n    break: 60,\n    high: 80, // our target\n  }"),
+    );
+    expect(await merge("{ high: 80 }")).toContain(thresholds("{ break: 60, high: 80 }"));
+    expect(
+      await mergeTwice(
+        "oxlint.config.ts",
+        oxlint("{\n  options: { denyWarnings: true },\n}"),
+        "strict-lint",
+      ),
+    ).toContain("  options: { denyWarnings: true, typeAware: true },\n");
+  });
+
+  it.each([
+    ["a trailing block comment", 'import custom from "custom"; /* keep */'],
+    ["a trailing line comment", 'import custom from "custom" // keep'],
+    ["a comment inside", 'import /* keep */ custom from "custom";'],
+    ["two on one line", 'import custom from "custom"; import x from "x";'],
+    ["several lines", 'import {\n  default as custom, // keep\n} from "custom";'],
+    ["no spaces", 'import{default as custom}from"custom";'],
+    ["one in a comment", '/*\nimport strict from "x";\n*/ import custom from "custom";'],
+    ["one in a string", 'import custom from "custom";\nconst a = `\nimport strict from "x";\n`;'],
+    [
+      "an alias",
+      'import custom from "custom";\nimport rules from "./oxlint.strict.mjs"; /* keep */',
+    ],
+    [
+      "only a named import of the strict rules",
+      'import custom from "custom";\nimport { other } from "./oxlint.strict.mjs";',
+    ],
+  ])("merges imports written with %s", async (_name, imports) => {
+    const existing = `import { defineConfig } from "oxlint";\n${imports}\nexport default defineConfig({ extends: [custom] });\n`;
+    for (const content of [existing, existing.replaceAll("\n", "\r\n")]) {
+      const merged = await mergeTwice("oxlint.config.ts", content, "strict-lint");
+
+      expect(evaluateGeneratedModule(merged, modules)).toMatchObject({ extends: [custom, strict] });
+      expect(comments(merged)).toEqual(comments(content));
+    }
+  });
+
+  it("merges a plain object repeatedly with CRLF line endings", async () => {
+    const merged = await mergeTwice(
+      "oxlint.config.ts",
+      "// mine\r\nexport default {\r\n  rules: {},\r\n};\r\n",
+      "strict-lint",
+    );
+
+    expect(merged).not.toContain("defineConfig");
+    expect(evaluateGeneratedModule(merged, modules)).toMatchObject({ extends: [strict] });
+  });
+
+  it("edits the exported config, not another one", async () => {
+    const merged = await mergeTwice(
+      "oxlint.config.ts",
+      oxlint("{ extends: [base] }", "const base = defineConfig({ rules: {} });"),
+      "strict-lint",
+    );
+
+    expect(evaluateGeneratedModule(merged, modules)).toEqual({
+      extends: [{ rules: {} }, strict],
+      options: { typeAware: true },
+    });
+  });
+
+  it.each([
+    ["a later declarator", "const a = {}, strict = { rules: {} };"],
+    ["a later declarator without a semicolon", "const a = {},\n  strict = {}\nconst b = 1"],
+    ["a destructured name after a default", "const { a = 1, strict } = {};"],
+    ["a renamed destructured name", "const { a: strict = 1 } = {};"],
+    ["a nested destructured name", "const { a: [, { ...strict }] } = { a: [1, {}] };"],
+    ["a destructured name on its own line", "export const {\n  strict, // mine\n} = {};"],
+    ["a declarator after a function", "const a = function () {}, strict = {};"],
+    ["a generator", "function* strict() {}"],
+    ["a class", "class strict {}"],
+    ["a commented declaration", "const /* mine */ strict = {};"],
+    ["a type import", 'import type strict from "./oxlint.strict.mjs";'],
+    ["a named import of the same file", 'import { strict } from "./oxlint.strict.mjs";'],
+  ])("reports strict declared by %s", async (_name, before) => {
+    await expectConflict(
+      "oxlint.config.ts",
+      oxlint("{ rules: {} }", before),
+      ["strict-lint"],
+      "oxlint.config.ts:import strict",
+    );
+  });
+
+  it.each([
+    ["a destructured key", 'import x from "x";\nconst { strict: base } = x;'],
+    ["a destructured quoted key", 'import x from "x";\nconst { "strict": base } = x;'],
+    ["a default value", "const y = 1;\nconst { a = y ? 1 : y, b = { strict: 1 } } = {};"],
+    ["a property", "const a = { strict: true }, b = [a.strict];"],
+    ["a local variable", "const f = () => { const strict = 1; return strict; };"],
+    ["a comment", "// const strict = 1;\nconst a = 1; /* , strict = 2 */"],
+    ["a string and a regex", "const a = 'const strict = 1', b = /[/\"], strict = /;"],
+  ])("does not mistake %s for a declaration of strict", async (_name, before) => {
+    const merged = await mergeTwice(
+      "oxlint.config.ts",
+      oxlint("{ rules: {} }", before),
+      "strict-lint",
+    );
+
+    expect(evaluateGeneratedModule(merged, modules)).toMatchObject({ extends: [strict] });
+  });
+
+  it.each([
+    ["an extends method", "{ extends() {} }", "oxlint.config.ts.extends"],
+    ["a computed extends", "{ extends: [custom].concat([]) }", "oxlint.config.ts.extends"],
+    ["computed options", "{ options: { a: {} }.a }", "oxlint.config.ts.options"],
+    ["a disabled typeAware", "{ options: { typeAware: /* c */ false } }", "options.typeAware"],
+    ["a config behind a call", "Object.assign({}, {})", "oxlint.config.ts"],
+  ])("reports %s and writes nothing", async (_name, body, conflict) => {
+    await expectConflict("oxlint.config.ts", oxlint(body), ["strict-lint"], conflict);
+  });
+
+  it.each([
+    ["{ typeAware: /* c */ true }", "oxlint.config.ts", "strict-lint"],
+    ["{ /* c */ 'typeAware' /* d */ : true, }", "oxlint.config.ts", "strict-lint"],
+    ["{ break: /* c */ 70 }", "stryker.config.mjs", "mutation-testing"],
+    ["{\n    break: 70 // c\n  }", "stryker.config.mjs", "mutation-testing"],
+  ] as const)("leaves %s as it is", async (form, path, feature) => {
+    const existing =
+      path === "oxlint.config.ts"
+        ? oxlint(`{ options: ${form} }`)
+        : `export default { thresholds: ${form} };\n`;
+
+    expect(await mergeTwice(path, existing, feature)).toContain(form);
+  });
+
+  it("reports a break it cannot read", async () => {
+    await expectConflict(
+      "stryker.config.mjs",
+      "export default { thresholds: { break: 60 /* c */ - 50 } };\n",
+      ["mutation-testing"],
+      "stryker.config.mjs.thresholds.break",
+    );
+  });
+});
+
 async function expectConflict(
   path: string,
   existing: string,
