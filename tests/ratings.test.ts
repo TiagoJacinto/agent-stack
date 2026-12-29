@@ -487,6 +487,12 @@ describe("line endings of the files that hold rating sections", () => {
       features: ["agent-context"],
       instructions: ["example scenarios", "human checkpoint"],
     },
+    "raising without new instructions": {
+      from: { danger: 8 },
+      to: { danger: 9 },
+      features: ["agent-context"],
+      instructions: ["independent review"],
+    },
     adding: {
       from: { danger: 8 },
       to: { vagueness: 5 },
@@ -496,7 +502,7 @@ describe("line endings of the files that hold rating sections", () => {
   } as const;
   const cases = ["create", "merge"].flatMap((command) =>
     Object.keys(endings).flatMap((ending) =>
-      (["lowering", "raising", "adding"] as const).map(
+      (["lowering", "raising", "raising without new instructions", "adding"] as const).map(
         (change) => [change, command, ending] as const,
       ),
     ),

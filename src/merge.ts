@@ -354,7 +354,10 @@ function withLineEnding(content: string, ending: string): string {
   return content.replace(/\r?\n/g, ending);
 }
 
-/** To keep line endings, the block takes those of the block it replaces or the file it joins. */
+/**
+ * To keep line endings, the block takes those of the block it replaces or the file it joins, and a
+ * file that differs from the generated one only in them is left alone.
+ */
 function mergeMarkdown(
   existingContent: string,
   generatedContent: string,
@@ -362,6 +365,9 @@ function mergeMarkdown(
 ): string {
   const managedBlock = managedBlockPattern();
   const userContent = existingContent.trimEnd();
+  if (keepLineEndings && withLineEnding(userContent, "\n") === generatedContent.trimEnd()) {
+    return existingContent;
+  }
   const existingBlock = managedBlock.exec(existingContent)?.[0];
   const ending = keepLineEndings ? mainLineEnding(existingBlock ?? userContent) : "\n";
   const block = withLineEnding(
