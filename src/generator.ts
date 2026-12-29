@@ -3,7 +3,8 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import type { FeatureSelection } from "./catalog.js";
 import { prepareNewFile, reconcileFile } from "./merge.js";
-import { projectFiles } from "./project-template.js";
+import { projectFiles, projectReadme } from "./project-template.js";
+import { instructionsIn, type InstructionId, type RatingRecord } from "./ratings.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -13,6 +14,8 @@ export interface GenerateProjectOptions {
 export interface GeneratedProject {
   readonly directory: string;
   readonly files: readonly string[];
+  /** What the project's manifest records about ratings, including those from earlier merges. */
+  readonly rating?: RatingRecord | undefined;
 }
 
 export class MergeConflictError extends Error {
@@ -22,6 +25,7 @@ export class MergeConflictError extends Error {
   }
 }
 
+/** Writes nothing: a missing directory counts as empty. */
 export async function ensureTargetDirectoryIsEmpty(targetDirectory: string): Promise<void> {
   await assertTargetIsEmpty(resolve(targetDirectory));
 }
@@ -32,9 +36,11 @@ export async function generateProject(options: GenerateProjectOptions): Promise<
 
   const projectName = normalizePackageName(basename(directory));
   const files = projectFiles(projectName, options.selection);
+  await mkdir(directory, { recursive: true });
   await writeFiles(directory, files);
 
-  return { directory, files: Object.keys(files).sort() };
+  const rating = options.selection.mode === "features" ? options.selection.rating : undefined;
+  return { directory, files: Object.keys(files).sort(), rating };
 }
 
 export async function mergeProject(options: GenerateProjectOptions): Promise<GeneratedProject> {
@@ -48,14 +54,56 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       ([relativePath]) => !mergeOnlyExclusions.has(relativePath),
     ),
   );
-  const changes = await planMerge(directory, files);
+  const instructions = await mergedInstructions(directory, generatedFiles);
+  const rating = await mergedRating(directory, generatedFiles, instructions);
+  if (rating !== undefined) {
+    files["README.md"] = projectReadme(projectName, options.selection, rating);
+  }
+  const changes = await planMerge(directory, files, instructions);
 
   if (changes.conflicts.length > 0) {
     throw new MergeConflictError(changes.conflicts);
   }
 
   await writeFiles(directory, changes.files);
-  return { directory, files: Object.keys(changes.files).sort() };
+  return { directory, files: Object.keys(changes.files).sort(), rating };
+}
+
+async function readProjectFile(directory: string, path: string): Promise<string | undefined> {
+  const destination = resolve(directory, path);
+  await assertSafeDestination(directory, path, destination);
+  return readExistingFile(destination);
+}
+
+/** The rating instructions AGENTS.md will hold, including any an earlier run left there. */
+async function mergedInstructions(
+  directory: string,
+  generatedFiles: Readonly<Record<string, string>>,
+): Promise<readonly InstructionId[]> {
+  const path = "AGENTS.md";
+  const generated = generatedFiles[path];
+  const existing = await readProjectFile(directory, path);
+  if (existing === undefined) return instructionsIn(generated ?? "");
+  return instructionsIn(
+    generated === undefined ? existing : reconcileFile(path, existing, generated).content,
+  );
+}
+
+/** The ratings the merged manifest will hold, so that the README can list all of them. */
+async function mergedRating(
+  directory: string,
+  generatedFiles: Readonly<Record<string, string>>,
+  instructions: readonly InstructionId[],
+): Promise<RatingRecord | undefined> {
+  const path = ".agent-stack/manifest.json";
+  const generated = generatedFiles[path] ?? "{}";
+  const existing = await readProjectFile(directory, path);
+  const merged =
+    existing === undefined
+      ? generated
+      : reconcileFile(path, existing, generated, instructions).content;
+  const { ratings, suggestions } = JSON.parse(merged) as Partial<RatingRecord>;
+  return ratings === undefined ? undefined : { ratings, suggestions: suggestions ?? [] };
 }
 
 /** Example code, which a new project starts with and an existing project does not need. */
@@ -87,6 +135,7 @@ async function writeFiles(
 async function planMerge(
   directory: string,
   files: Readonly<Record<string, string>>,
+  instructions: readonly InstructionId[],
 ): Promise<{ readonly files: Record<string, string>; readonly conflicts: readonly string[] }> {
   const planned: Record<string, string> = {};
   const conflicts: string[] = [];
@@ -100,7 +149,12 @@ async function planMerge(
       planned[relativePath] = prepareNewFile(relativePath, generatedContent);
       continue;
     }
-    const reconciliation = reconcileFile(relativePath, existingContent, generatedContent);
+    const reconciliation = reconcileFile(
+      relativePath,
+      existingContent,
+      generatedContent,
+      instructions,
+    );
     conflicts.push(...reconciliation.conflicts);
     if (
       reconciliation.changed &&
@@ -176,10 +230,7 @@ async function assertTargetIsEmpty(directory: string): Promise<void> {
       throw new Error(`Target directory is not empty:\n${directory}`);
     }
   } catch (error) {
-    if (isMissingDirectory(error)) {
-      await mkdir(directory, { recursive: true });
-      return;
-    }
+    if (isMissingDirectory(error)) return;
     throw error;
   }
 }

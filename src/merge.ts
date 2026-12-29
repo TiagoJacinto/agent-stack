@@ -1,3 +1,5 @@
+import { mergeRatingRecords, type InstructionId, type RatingRecord } from "./ratings.js";
+
 export interface Reconciliation {
   readonly content: string;
   readonly changed: boolean;
@@ -19,6 +21,8 @@ export function reconcileFile(
   relativePath: string,
   existingContent: string,
   generatedContent: string,
+  /** The rating instructions the merged AGENTS.md holds, which only the manifest needs. */
+  instructions: readonly InstructionId[] = [],
 ): Reconciliation {
   if (existingContent === generatedContent) {
     return { content: existingContent, changed: false, conflicts: [] };
@@ -31,7 +35,7 @@ export function reconcileFile(
     return mergeJsonFile(relativePath, existingContent, generatedContent);
   }
   if (relativePath === ".agent-stack/manifest.json") {
-    return reconciled(mergeManifest(existingContent, generatedContent));
+    return reconciled(mergeManifest(existingContent, generatedContent, instructions));
   }
   if (relativePath === ".agent-stack/progress.json") {
     return reconciled(mergePreservingExisting(existingContent, generatedContent));
@@ -224,7 +228,11 @@ function mergePackageJson(existingContent: string, generatedContent: string): st
   return `${JSON.stringify(merged, null, 2)}\n`;
 }
 
-function mergeManifest(existingContent: string, generatedContent: string): string {
+function mergeManifest(
+  existingContent: string,
+  generatedContent: string,
+  instructions: readonly InstructionId[],
+): string {
   const existing = parseJsonObject(".agent-stack/manifest.json", existingContent);
   const generated = parseJsonObject(".agent-stack/manifest.json", generatedContent);
   const merged: JsonObject = { ...generated, ...existing };
@@ -245,6 +253,14 @@ function mergeManifest(existingContent: string, generatedContent: string): strin
   if (existing.preset === undefined && generated.preset !== undefined) {
     merged.preset = generated.preset;
   }
+
+  const record = mergeRatingRecords(
+    existing as Partial<RatingRecord>,
+    generated as Partial<RatingRecord>,
+    merged.features.filter((feature): feature is string => typeof feature === "string"),
+    instructions,
+  );
+  if (record !== undefined) Object.assign(merged, record);
 
   return `${JSON.stringify(merged, null, 2)}\n`;
 }

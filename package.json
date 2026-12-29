@@ -41,5 +41,8 @@
     "tsx": "^4.20.3",
     "typescript": "^5.8.3",
     "vitest": "^3.2.2"
+  },
+  "dependencies": {
+    "@tiagojacinto/risk-rating": "^0.3.0"
   }
 }
