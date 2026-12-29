@@ -33,9 +33,11 @@ const eslintSupportDependencies = {
 export function projectFiles(
   projectName: string,
   selection: FeatureSelection,
+  /** Example code and its tests, which a new project starts with and a merge leaves out. */
+  { examples }: { readonly examples: boolean },
 ): Readonly<Record<string, string>> {
   const files: Record<string, string> = {
-    "package.json": packageJson(projectName, selection),
+    "package.json": packageJson(projectName, selection, examples),
     "tsconfig.json": tsconfig(selection),
     ".gitignore": text`
       node_modules/
@@ -63,9 +65,10 @@ export function projectFiles(
       },
       include: ["src/**/*.ts"],
     });
-    files["src/index.ts"] = sourceEntryPoint();
+    if (examples) files["src/index.ts"] = sourceEntryPoint();
   }
-  Object.assign(files, starterFiles(selection));
+  Object.assign(files, checkFiles(selection));
+  if (examples) Object.assign(files, exampleFiles(selection));
 
   if (selection.mode === "preset") {
     files[".agent-stack/shipping-gates.json"] = shippingGatePolicy(selection);
@@ -82,7 +85,6 @@ export function projectFiles(
   }
   if (has(selection, "vitest")) {
     files["vitest.config.ts"] = vitestConfig(selection);
-    files["tests/index.test.ts"] = exampleTest(selection);
   }
   if (has(selection, "mutation-testing")) {
     files["stryker.config.mjs"] = strykerConfig(selection);
@@ -105,25 +107,40 @@ export function projectFiles(
   return files;
 }
 
-function starterFiles(selection: FeatureSelection): Readonly<Record<string, string>> {
-  const vitest = has(selection, "vitest");
-  const starters: readonly (readonly [boolean, keyof typeof starterAssets])[] = [
-    [has(selection, "strict-lint"), "oxlint.strict.ts"],
-    [has(selection, "strict-types"), "src/ids.ts"],
-    [has(selection, "strict-types") && vitest, "tests/ids.test.ts"],
+/** The files a check does nothing without. */
+function checkFiles(selection: FeatureSelection): Readonly<Record<string, string>> {
+  return selectedStarters([
+    [has(selection, "strict-lint"), "oxlint.strict.mjs"],
+    [has(selection, "strict-lint"), "oxlint.strict.d.mts"],
     [has(selection, "typed-errors"), "src/result.ts"],
-    [has(selection, "typed-errors") && vitest, "tests/result.test.ts"],
-    [has(selection, "property-testing"), "src/ranking.ts"],
-    [has(selection, "property-testing"), "tests/ranking.test.ts"],
-    [has(selection, "state-machine-testing"), "src/poll.ts"],
-    [has(selection, "state-machine-testing"), "tests/poll.test.ts"],
-  ];
+  ]);
+}
+
+function exampleFiles(selection: FeatureSelection): Readonly<Record<string, string>> {
+  const vitest = has(selection, "vitest");
+  return {
+    ...selectedStarters([
+      [has(selection, "strict-types"), "src/ids.ts"],
+      [has(selection, "strict-types") && vitest, "tests/ids.test.ts"],
+      [has(selection, "typed-errors") && vitest, "tests/result.test.ts"],
+      [has(selection, "property-testing"), "src/ranking.ts"],
+      [has(selection, "property-testing"), "tests/ranking.test.ts"],
+      [has(selection, "state-machine-testing"), "src/poll.ts"],
+      [has(selection, "state-machine-testing"), "tests/poll.test.ts"],
+    ]),
+    ...(vitest ? { "tests/index.test.ts": exampleTest(selection) } : {}),
+  };
+}
+
+function selectedStarters(
+  starters: readonly (readonly [boolean, keyof typeof starterAssets])[],
+): Readonly<Record<string, string>> {
   return Object.fromEntries(
     starters.flatMap(([selected, path]) => (selected ? [[path, starterAssets[path]]] : [])),
   );
 }
 
-function packageJson(projectName: string, selection: FeatureSelection): string {
+function packageJson(projectName: string, selection: FeatureSelection, examples: boolean): string {
   const viteReact = has(selection, "vite-react");
   const scripts: Record<string, string> = viteReact
     ? {
@@ -214,7 +231,8 @@ function packageJson(projectName: string, selection: FeatureSelection): string {
   }
   if (has(selection, "state-machine-testing")) devDependencies["fast-check"] = "^4.9.0";
   if (has(selection, "mutation-testing")) {
-    if (viteReact) devDependencies.jsdom = "^27.0.0";
+    // Only the example App test renders into a DOM.
+    if (viteReact && examples) devDependencies.jsdom = "^27.0.0";
     scripts.mutation = "stryker run";
     devDependencies["@stryker-mutator/core"] = "^10.0.0";
     devDependencies["@stryker-mutator/vitest-runner"] = "^10.0.0";
@@ -390,17 +408,29 @@ function oxlintConfig(selection: FeatureSelection): string {
     'import { defineConfig } from "oxlint";',
     ultracite ? 'import core from "ultracite/oxlint/core";' : "",
     antiSlopPreset ? 'import antislop from "ultracite/oxlint/anti-slop";' : "",
-    strict ? 'import strict from "./oxlint.strict.ts";' : "",
+    strict ? 'import strict from "./oxlint.strict.mjs";' : "",
   ].filter(Boolean);
   const extended = [
     ultracite ? "core" : "",
     antiSlopPreset ? "antislop" : "",
     strict ? "strict" : "",
   ].filter(Boolean);
+  // The vendored plugin is third-party code that the strict rules are not written for.
+  const vendored = has(selection, "anti-slop") && !ultracite;
   const properties = [
     extended.length > 0 ? `  extends: [${extended.join(", ")}],` : "",
     ultracite ? "  ignorePatterns: core.ignorePatterns," : "",
     strict ? "  options: { typeAware: true }," : "",
+    strict && vendored
+      ? [
+          "  overrides: [",
+          "    {",
+          '      files: ["tools/oxlint/anti-slop/**"],',
+          '      rules: { "typescript/switch-exhaustiveness-check": "off" },',
+          "    },",
+          "  ],",
+        ].join("\n")
+      : "",
   ].filter(Boolean);
 
   if (ultracite) {
@@ -650,7 +680,7 @@ function shippingGatePolicy(selection: Extract<FeatureSelection, { mode: "preset
 const checkDescriptions: readonly (readonly [FeatureId, string])[] = [
   [
     "strict-lint",
-    "Strict linting catches unhandled promises, unsafe `any` values and unhandled `switch` cases. Its rules are in `oxlint.strict.ts`.",
+    "Strict linting catches unhandled promises, unsafe `any` values and unhandled `switch` cases. Its rules are in `oxlint.strict.mjs`.",
   ],
   [
     "strict-types",
@@ -658,7 +688,7 @@ const checkDescriptions: readonly (readonly [FeatureId, string])[] = [
   ],
   [
     "typed-errors",
-    "Typed errors catch a declared failure that is left unhandled. The starter is `src/result.ts`.",
+    "Typed errors catch a declared failure that a `matchError` call leaves out. The starter is `src/result.ts`.",
   ],
   [
     "property-testing",

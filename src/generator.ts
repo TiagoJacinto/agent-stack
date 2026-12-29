@@ -31,7 +31,7 @@ export async function generateProject(options: GenerateProjectOptions): Promise<
   await ensureTargetDirectoryIsEmpty(directory);
 
   const projectName = normalizePackageName(basename(directory));
-  const files = projectFiles(projectName, options.selection);
+  const files = projectFiles(projectName, options.selection, { examples: true });
   await writeFiles(directory, files);
 
   return { directory, files: Object.keys(files).sort() };
@@ -42,12 +42,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   await ensureTargetDirectoryExists(directory);
 
   const projectName = normalizePackageName(basename(directory));
-  const generatedFiles = projectFiles(projectName, options.selection);
-  const files = Object.fromEntries(
-    Object.entries(generatedFiles).filter(
-      ([relativePath]) => !mergeOnlyExclusions.has(relativePath),
-    ),
-  );
+  const files = projectFiles(projectName, options.selection, { examples: false });
   const changes = await planMerge(directory, files);
 
   if (changes.conflicts.length > 0) {
@@ -57,19 +52,6 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   await writeFiles(directory, changes.files);
   return { directory, files: Object.keys(changes.files).sort() };
 }
-
-/** Example code, which a new project starts with and an existing project does not need. */
-const mergeOnlyExclusions = new Set([
-  "src/index.ts",
-  "src/ids.ts",
-  "src/ranking.ts",
-  "src/poll.ts",
-  "tests/index.test.ts",
-  "tests/ids.test.ts",
-  "tests/result.test.ts",
-  "tests/ranking.test.ts",
-  "tests/poll.test.ts",
-]);
 
 async function writeFiles(
   directory: string,
