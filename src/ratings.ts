@@ -215,6 +215,11 @@ export function readRatingRecord(
   const { suggestions: entries = [] } = manifest;
   if (!Array.isArray(entries)) return invalid("suggestions", "a list");
   const recorded = entries.map(readSuggestion);
+  recorded.forEach(({ rating, value }, index) => {
+    if (ratings[rating] !== value) {
+      invalid(`suggestions[${index}].value`, `the same as ratings.${rating}`);
+    }
+  });
   return Object.keys(ratings).length === 0 ? undefined : { ratings, suggestions: recorded };
 }
 

@@ -370,7 +370,7 @@ describe("the manifest decides what a merge writes", () => {
     );
   });
 
-  it("removes a declined instruction, without a manifest to say otherwise", async () => {
+  it("records this run's answer when there is no manifest", async () => {
     const project = await temporaryDirectory();
     await cli(project, "--danger", "8");
     await rm(join(project, manifestPath));
@@ -430,6 +430,128 @@ describe("the manifest decides what a merge writes", () => {
   });
 });
 
+describe("a preset merge after declining a check", () => {
+  it.each([
+    ["minimum", "exposure", "5", "gitleaks"],
+    ["low", "exposure", "5", "gitleaks"],
+    ["medium", "exposure", "5", "gitleaks"],
+    ["high", "exposure", "5", "gitleaks"],
+    ["maximum", "exposure", "5", "gitleaks"],
+    ["maximum", "danger", "8", "mutation-testing"],
+    ["maximum", "complexity", "5", "property-testing"],
+  ])("%s records what the project now has, for %s %s without %s", async (preset, ...declined) => {
+    const [rating, value, check] = declined;
+    const project = await temporaryDirectory();
+    await cli(project, `--${rating}`, value, "--without", check);
+    await cli(project, "--preset", preset);
+
+    const manifest = JSON.parse(await read(project, manifestPath));
+    const accepted = manifest.features.includes(check);
+    expect(manifest.ratings).toEqual({ [rating]: Number(value) });
+    expect(manifest.suggestions).toContainEqual({
+      id: check,
+      rating,
+      value: Number(value),
+      accepted,
+    });
+    expect(await read(project, "README.md")).toContain(
+      `- ${check}: ${accepted ? "added" : "declined"} (${rating} ${value})`,
+    );
+    const merged = await snapshot(project);
+    await cli(project, "--preset", preset);
+    expect(await snapshot(project)).toEqual(merged);
+  });
+});
+
+describe("line endings of the files that hold rating sections", () => {
+  const toCrlf = (content: string) => content.replace(/\r?\n/g, "\r\n");
+  const toLf = (content: string) => content.replaceAll("\r\n", "\n");
+  const endings: Readonly<Record<string, (content: string) => string>> = {
+    LF: (content) => content,
+    CRLF: toCrlf,
+    mixed: (content) =>
+      content
+        .split("\n")
+        .map((line, index, { length }) =>
+          index === length - 1 ? line : `${line}${index % 2 === 0 ? "\r\n" : "\n"}`,
+        )
+        .join(""),
+    "LF without a final newline": (content) => content.replace(/\n$/, ""),
+    "CRLF without a final newline": (content) => toCrlf(content).replace(/\r\n$/, ""),
+  };
+  const changes = {
+    lowering: { from: { danger: 8 }, to: { danger: 2 }, features: [], instructions: [] },
+    raising: {
+      from: { vagueness: 5 },
+      to: { vagueness: 8 },
+      features: ["agent-context"],
+      instructions: ["example scenarios", "human checkpoint"],
+    },
+    adding: {
+      from: { danger: 8 },
+      to: { vagueness: 5 },
+      features: ["agent-context"],
+      instructions: ["independent review", "example scenarios"],
+    },
+  } as const;
+  const cases = ["create", "merge"].flatMap((command) =>
+    Object.keys(endings).flatMap((ending) =>
+      (["lowering", "raising", "adding"] as const).map(
+        (change) => [change, command, ending] as const,
+      ),
+    ),
+  );
+
+  it.each(cases)("%s a rating after %s, with %s", async (change, command, ending) => {
+    const { from, to, features, instructions } = changes[change];
+    const project = await temporaryDirectory();
+    const start = command === "create" ? generateProject : mergeProject;
+    await start({ targetDirectory: project, selection: ratedSelection(from, ["agent-context"]) });
+    const paths = ["README.md", "AGENTS.md"] as const;
+    await Promise.all(
+      paths.map(async (path) =>
+        writeFile(join(project, path), endings[ending]!(await read(project, path))),
+      ),
+    );
+    const before = await snapshot(project);
+    const selection = ratedSelection(to, features);
+    await mergeProject({ targetDirectory: project, selection });
+    const after = await snapshot(project);
+
+    const agents = after["AGENTS.md"]!;
+    const readme = after["README.md"]!;
+    expect(occurrences(readme, "## Project ratings")).toBe(1);
+    expect(occurrences(agents, "## Instructions from project ratings")).toBe(
+      instructions.length > 0 ? 1 : 0,
+    );
+    expect(toLf(agents).match(/(?<=\n\*\*)[^*]+(?=\*\*: )/g) ?? []).toEqual(instructions);
+    const given = Object.entries({ ...(change === "adding" ? from : {}), ...to });
+    expect(toLf(readme)).toContain(
+      `## Project ratings\n\n${given.map(([name, value]) => `- ${name} ${value}`).join("\n")}\n\n`,
+    );
+    if (ending.startsWith("LF")) expect(agents + readme).not.toContain("\r");
+    if (ending.startsWith("CRLF")) expect(agents + readme).not.toMatch(/(?<!\r)\n/);
+    // In a created project the section comes last, so removing it leaves the start as it was.
+    if (command === "create" && change === "lowering") {
+      expect(before["AGENTS.md"]!.startsWith(agents)).toBe(true);
+      expect(agents.endsWith("\n")).toBe(!ending.includes("without"));
+    }
+
+    const repeated = await mergeProject({ targetDirectory: project, selection });
+    expect(repeated.files).toEqual([]);
+    expect(await snapshot(project)).toEqual(after);
+  });
+
+  it("leaves an edited CRLF section as it is", async () => {
+    const project = await created("--danger", "8");
+    const edited = toCrlf(`${await read(project, "AGENTS.md")}- Also ask Sam.\n`);
+    await writeFile(join(project, "AGENTS.md"), edited);
+    await cli(project, "--danger", "2");
+
+    expect(await read(project, "AGENTS.md")).toBe(edited);
+  });
+});
+
 describe("repeated --without", () => {
   it("adds up", async () => {
     const project = await created(
@@ -462,6 +584,12 @@ describe("hand-edited rating data", () => {
     [{ suggestions: [{ ...suggestion, rating: "foo" }] }, "suggestions[0].rating"],
     [{ suggestions: [suggestion, { ...suggestion, value: 11 }] }, "suggestions[1].value"],
     [{ suggestions: [{ ...suggestion, accepted: "yes" }] }, "suggestions[0].accepted"],
+    [{ suggestions: [suggestion] }, "suggestions[0].value"],
+    [
+      { ratings: { exposure: 5 }, suggestions: [suggestion, { ...suggestion, rating: "danger" }] },
+      "suggestions[1].value",
+    ],
+    [{ ratings: { exposure: 8 }, suggestions: [suggestion] }, "suggestions[0].value"],
   ])("rejects %j, naming %s, and writes nothing", async (manifest, key) => {
     const project = await temporaryDirectory();
     await mkdir(join(project, ".agent-stack"));

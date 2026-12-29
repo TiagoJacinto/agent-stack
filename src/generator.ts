@@ -62,7 +62,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     [...selection.features, ...recorded.features],
   );
   const files = projectFiles(projectName, selection, { examples: false, rating });
-  const changes = await planMerge(directory, files, [
+  const sections: readonly SectionChange[] = [
     {
       path: "README.md",
       previous: readmeRatingsSection(recorded.rating),
@@ -73,7 +73,8 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       previous: agentInstructionsSection(recorded.rating),
       next: agentInstructionsSection(rating),
     },
-  ]);
+  ];
+  const changes = await planMerge(directory, files, sections, rating !== undefined);
 
   if (changes.conflicts.length > 0) {
     throw new MergeConflictError(changes.conflicts);
@@ -127,6 +128,7 @@ async function planMerge(
   directory: string,
   files: Readonly<Record<string, string>>,
   sections: readonly SectionChange[],
+  rated: boolean,
 ): Promise<{ readonly files: Record<string, string>; readonly conflicts: readonly string[] }> {
   const planned: Record<string, string> = {};
   const conflicts: string[] = [];
@@ -158,7 +160,7 @@ async function planMerge(
     const reconciliation =
       generatedContent === undefined
         ? { content: current, conflicts: [] }
-        : reconcileFile(relativePath, current, generatedContent);
+        : reconcileFile(relativePath, current, generatedContent, { keepLineEndings: rated });
     conflicts.push(...reconciliation.conflicts);
     if (reconciliation.conflicts.length === 0 && reconciliation.content !== existingContent) {
       planned[relativePath] = reconciliation.content;

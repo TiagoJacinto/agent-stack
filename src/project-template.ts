@@ -801,6 +801,7 @@ function manifest(selection: FeatureSelection, rating: RatingRecord | undefined)
       initialPreset: selection.preset,
       packageManager: selection.packageManager,
       features: selection.features,
+      ...rating,
     });
   }
 
