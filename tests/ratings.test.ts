@@ -531,6 +531,24 @@ describe("scripts after merging features that ratings suggest", () => {
     expect(await scriptsOf(project)).not.toHaveProperty("mutation");
     expect(notChecked(stdout)).toEqual([]);
   });
+
+  it("records a check removed by hand and then declined as declined", async () => {
+    const project = await created("--danger", "8");
+    const manifest = JSON.parse(await read(project, "package.json"));
+    delete manifest.scripts.mutation;
+    delete manifest.devDependencies["@stryker-mutator/core"];
+    delete manifest.devDependencies["@stryker-mutator/vitest-runner"];
+    await writeFile(join(project, "package.json"), JSON.stringify(manifest));
+
+    const { stdout } = await cli(project, "--danger", "8", "--without", "mutation-testing");
+
+    expect(stdout).toContain("- mutation-testing: declined (danger 8)\n");
+    expect(await read(project, "README.md")).toContain("- mutation-testing: declined (danger 8)");
+    const recorded = JSON.parse(await read(project, ".agent-stack/manifest.json"));
+    expect(recorded.suggestions).toContainEqual(
+      expect.objectContaining({ id: "mutation-testing", accepted: false }),
+    );
+  });
 });
 
 describe("a preset merge after declining a check", () => {

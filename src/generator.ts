@@ -99,7 +99,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   const rating = mergeRatingRecords(
     installed?.rating,
     selection.mode === "features" ? selection.rating : undefined,
-    recorded.features,
+    whole.features,
   );
   const entries = await readdir(directory);
   const tests = { tests: entries.includes("tests") };
