@@ -2228,6 +2228,7 @@ describe("scripts of an existing project", () => {
     "pnpm run quality",
     "bun run quality",
     "npm run quality -- --quiet",
+    "npm run quality --if-present",
     "yarn quality",
   ])("sees that %j runs Oxlint", async (lint) => {
     const { notices } = await mergeScripts(
@@ -2258,6 +2259,12 @@ describe("scripts of an existing project", () => {
     "pnpm all",
     "pnpm missing",
     "npm quality",
+    "npm run quality --workspaces",
+    "npm run quality -ws",
+    "npm run quality --workspace=a",
+    "npm run quality -w packages/a",
+    "npm run quality --prefix web -- --quiet",
+    "npm run quality -C web",
     "run-s quality",
     "",
   ])("reports %j, which may not run Oxlint", async (lint) => {
@@ -2290,9 +2297,43 @@ describe("scripts of an existing project", () => {
   });
 
   it.each([
+    ["oxfmt", "oxfmt --check --threads=2 .", 0],
+    ["oxfmt", "oxfmt --check --list-different .", 1],
+    ["oxlint", "oxlint -D all --format github --quiet .", 0],
+    ["oxlint", "oxlint -Aall .", 1],
+    ["oxlint", "oxlint -W typescript/no-floating-promises .", 1],
+    ["oxlint", "oxlint --type-check-only .", 1],
+    ["oxlint", "oxlint --suppress-all .", 1],
+    ["oxlint", "oxlint --no-error-on-unmatched-pattern nothing .", 1],
+    ["oxlint", "oxlint --an-option-of-tomorrow .", 1],
+    ["eslint", "eslint --cache --max-warnings=0 .", 0],
+    ["eslint", "eslint --rule 'eqeqeq: off' .", 1],
+    ["eslint", "eslint --suppress-all .", 1],
+    ["strict-types", "tsc --noEmit --incremental", 0],
+    ["strict-types", "tsc --noEmit --noResolve", 1],
+    ["vite-react", "vite build --outDir out", 0],
+    ["vite-react", "vite build --ssr", 1],
+    ["vitest", "vitest --run --reporter=dot", 0],
+    ["vitest", "vitest --run=false", 1],
+    ["vitest", "vitest --standalone", 1],
+    ["vitest", "vitest --mergeReports", 1],
+    ["vitest", "vitest run --typecheck.only", 1],
+    ["vitest", "vitest run --update", 1],
+  ] as const)(
+    "takes only options known to be harmless: %s with %j",
+    async (feature, run, count) => {
+      const rest = feature === "strict-types" ? "" : "tsc --noEmit && ";
+      const { notices } = await mergeScripts({ check: `${rest}${run}` }, [feature]);
+
+      expect(notices).toHaveLength(count);
+    },
+  );
+
+  it.each([
     ["stryker run --concurrency 2 stryker.config.mjs", 0],
     ["stryker run other.config.json", 1],
     ["stryker run --mutate src/a.ts", 1],
+    ["stryker run --incremental", 1],
   ])("tells whether %j uses the merged Stryker config", async (mutation, count) => {
     const { notices } = await mergeScripts({ mutation }, ["mutation-testing"]);
 

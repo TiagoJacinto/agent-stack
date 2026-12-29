@@ -4,13 +4,16 @@ type Scripts = Readonly<Record<string, string>>;
 type Command = readonly string[];
 type CheckTool = ProjectCheck["tool"];
 
-/** How to tell from its arguments that a tool checks the whole project with the merged config. */
+/**
+ * How to tell from its arguments that a tool checks the whole project with the merged config. Only
+ * options known to leave that check as it is are listed: with any other, it may not run.
+ */
 interface Invocation {
   readonly name: string;
-  /** Options followed by a value, which is not a path. */
+  /** Harmless options that stand alone. With `=value` they may mean something else. */
+  readonly flags: readonly string[];
+  /** Harmless options followed by a value, which is not a path. */
   readonly valued: readonly string[];
-  /** Options that make the tool do something else, or check with other settings or less code. */
-  readonly refused: readonly string[];
   readonly accepts: (positionals: readonly string[], options: readonly string[]) => boolean;
 }
 
@@ -20,55 +23,65 @@ const coversSource = (paths: readonly string[]): boolean =>
 const invocations: Readonly<Record<CheckTool, Invocation>> = {
   oxfmt: {
     name: "Oxfmt",
+    flags: ["--check"],
     valued: ["--threads"],
-    refused: ["-c", "--config", "--ignore-path"],
     accepts: (paths, options) => options.includes("--check") && coversSource(paths),
   },
   oxlint: {
     name: "Oxlint",
-    valued: ["-D", "--deny", "-W", "--warn", "--max-warnings", "-f", "--format", "--threads"],
-    refused: [
-      "-c",
-      "--config",
-      "-A",
-      "--allow",
-      "--ignore-path",
-      "--ignore-pattern",
-      "--init",
-      "--rules",
-      "--print-config",
-      "--lsp",
+    // Not `--warn`: it turns an error of the merged config into a warning, which does not fail.
+    flags: [
+      "--quiet",
+      "--silent",
+      "--deny-warnings",
+      "--type-aware",
+      "--type-check",
+      "--no-ignore",
+      "--disable-nested-config",
+      "--report-unused-disable-directives",
     ],
+    valued: ["-D", "--deny", "--max-warnings", "-f", "--format", "--threads"],
     accepts: coversSource,
   },
   eslint: {
     name: "ESLint",
-    valued: ["--ext", "--max-warnings", "-f", "--format", "-o", "--output-file", "--concurrency"],
-    refused: [
-      "-c",
-      "--config",
-      "--no-config-lookup",
-      "--ignore-pattern",
-      "--init",
-      "--print-config",
-      "--inspect-config",
-      "--env-info",
+    flags: [
+      "--quiet",
+      "--cache",
+      "--color",
+      "--no-color",
+      "--no-inline-config",
+      "--no-warn-ignored",
+      "--no-error-on-unmatched-pattern",
+      "--report-unused-disable-directives",
+    ],
+    valued: [
+      "--ext",
+      "--max-warnings",
+      "-f",
+      "--format",
+      "-o",
+      "--output-file",
+      "--concurrency",
+      "--cache-location",
+      "--cache-strategy",
     ],
     accepts: coversSource,
   },
   tsc: {
     name: "TypeScript",
-    valued: [],
-    refused: [
-      "-b",
-      "--build",
-      "-w",
-      "--watch",
-      "--init",
-      "--showConfig",
-      "--listFilesOnly",
-      "--noCheck",
+    // The value of `--project` is checked as a path below.
+    flags: [
+      "-p",
+      "--project",
+      "--noEmit",
+      "--pretty",
+      "--strict",
+      "--incremental",
+      "--diagnostics",
+      "--extendedDiagnostics",
     ],
+    valued: ["--outDir", "--tsBuildInfoFile"],
     accepts: (paths, options) =>
       options.some((option) => option === "-p" || option === "--project")
         ? paths.length === 1 && /^(?:\.\/?|(?:\.\/)?tsconfig\.json)$/.test(paths[0] ?? "")
@@ -76,35 +89,39 @@ const invocations: Readonly<Record<CheckTool, Invocation>> = {
   },
   vite: {
     name: "Vite",
-    valued: ["-m", "--mode", "-l", "--logLevel", "--outDir"],
-    refused: ["-c", "--config", "-w", "--watch"],
+    flags: ["--emptyOutDir", "--sourcemap", "--manifest"],
+    valued: ["-m", "--mode", "-l", "--logLevel", "--outDir", "--assetsDir", "--base"],
     accepts: ([command, ...rest]) => command === "build" && rest.length === 0,
   },
   vitest: {
     name: "Vitest",
-    valued: ["--reporter", "--pool", "--maxWorkers", "--testTimeout"],
-    refused: [
-      "-c",
-      "--config",
-      "-r",
-      "--root",
-      "--dir",
-      "--project",
-      "-t",
-      "--testNamePattern",
-      "-w",
-      "--watch",
-      "--exclude",
-      "--changed",
-      "--shard",
-      "--mode",
+    flags: [
+      "--run",
+      "--coverage",
+      "--passWithNoTests",
+      "--silent",
+      "--no-color",
+      "--hideSkippedTests",
+      "--logHeapUsage",
+      "--no-file-parallelism",
+    ],
+    valued: [
+      "--reporter",
+      "--outputFile",
+      "--pool",
+      "--maxWorkers",
+      "--minWorkers",
+      "--maxConcurrency",
+      "--testTimeout",
+      "--hookTimeout",
+      "--bail",
     ],
     accepts: ([command = "run", ...rest]) => command === "run" && rest.length === 0,
   },
   stryker: {
     name: "Stryker",
+    flags: [],
     valued: ["-c", "--concurrency", "--reporters", "--logLevel"],
-    refused: ["-m", "--mutate", "--dryRunOnly"],
     accepts: ([command, config = "stryker.config.mjs", ...rest]) =>
       command === "run" && /^(?:\.\/)?stryker\.config\.mjs$/.test(config) && rest.length === 0,
   },
@@ -138,15 +155,15 @@ function runs(tool: CheckTool, scripts: Scripts, script: string): boolean {
 function invokes(tool: CheckTool, command: Command): boolean {
   const [program = "", ...args] = withoutRunner(command);
   if (program.replace(/^(?:\.\/)?node_modules\/\.bin\//, "") !== tool) return false;
-  const { valued, refused, accepts } = invocations[tool];
-  const options = args.flatMap((arg) => (arg.startsWith("-") ? [arg.replace(/=.*/, "")] : []));
+  const { flags, valued, accepts } = invocations[tool];
+  const options = args.filter((arg) => arg.startsWith("-"));
   const positionals = args.filter(
     (arg, index) => !arg.startsWith("-") && !valued.includes(args[index - 1] ?? ""),
   );
-  const asksOnly = ["-h", "--help", "-v", "-V", "--version"];
   return (
-    !options.some((option) => refused.includes(option) || asksOnly.includes(option)) &&
-    accepts(positionals, options)
+    options.every(
+      (option) => flags.includes(option) || valued.includes(option.replace(/=.*/s, "")),
+    ) && accepts(positionals, options)
   );
 }
 
@@ -174,6 +191,9 @@ function reachable(
   };
 }
 
+/** Options that make npm run the script of another package. */
+const npmElsewhere = ["-w", "--workspace", "-ws", "--workspaces", "--prefix", "-C"];
+
 /** The script that a package manager command runs, if it is one that is surely understood. */
 function calledScript(
   command: Command,
@@ -193,7 +213,16 @@ function calledScript(
   // `bun test` and `bun build` are commands of Bun itself, and npm runs few scripts without `run`.
   const own = { bun: ["test", "build"], npm: [name].filter((word) => word !== "test") }[manager];
   if (!explicit && own?.includes(name)) return undefined;
-  return name.startsWith("-") ? undefined : { name, args: args.filter((arg) => arg !== "--") };
+  if (name.startsWith("-")) return undefined;
+  if (manager !== "npm") return { name, args: args.filter((arg) => arg !== "--") };
+  // npm takes the options before `--` for itself, and passes on the rest.
+  const separator = args.includes("--") ? args.indexOf("--") : args.length;
+  const before = args.slice(0, separator);
+  if (before.some((arg) => npmElsewhere.includes(arg.replace(/=.*/s, "")))) return undefined;
+  return {
+    name,
+    args: [...before.filter((arg) => !arg.startsWith("-")), ...args.slice(separator + 1)],
+  };
 }
 
 const runners = [
