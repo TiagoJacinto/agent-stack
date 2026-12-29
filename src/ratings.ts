@@ -119,12 +119,8 @@ export function suggestions(ratings: Ratings): readonly Suggestion[] {
 const hyphenated = (name: string): string => name.trim().replace(/[\s-]+/g, "-");
 
 export function parseDeclined(value: string): readonly SuggestionId[] {
-  const known: readonly SuggestionId[] = [
-    ...featureCatalog.map(({ id }) => id),
-    ...(Object.keys(instructions) as InstructionId[]),
-  ];
   const declined = value.split(",").map((name) => {
-    const id = known.find((candidate) => hyphenated(candidate) === hyphenated(name));
+    const id = suggestionIds.find((candidate) => hyphenated(candidate) === hyphenated(name));
     if (id === undefined) throw new Error(`Unknown item "${name.trim()}" in --without.`);
     return id;
   });
@@ -170,38 +166,86 @@ export function ratingRecord(
   };
 }
 
+const suggestionIds: readonly SuggestionId[] = [
+  ...featureCatalog.map(({ id }) => id),
+  ...(Object.keys(instructions) as InstructionId[]),
+];
+
+const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isRatingValue = (value: unknown): value is number =>
+  typeof value === "number" && value >= 0 && value <= 10;
+
+function invalid(key: string, expected: string): never {
+  throw new Error(`Cannot merge .agent-stack/manifest.json: ${key} must be ${expected}.`);
+}
+
+function readRatings(value: unknown): Ratings {
+  if (value === undefined) return {};
+  if (!isObject(value)) return invalid("ratings", "an object");
+  return Object.fromEntries(
+    Object.entries(value).map(([key, rating]) => {
+      const name = ratingNames.find((candidate) => candidate === key);
+      if (name === undefined) return invalid(`ratings.${key}`, `one of ${ratingNames.join(", ")}`);
+      if (!isRatingValue(rating)) return invalid(`ratings.${key}`, "a number from 0 to 10");
+      return [name, rating] as const;
+    }),
+  );
+}
+
+function readSuggestion(entry: unknown, index: number): RecordedSuggestion {
+  const key = `suggestions[${index}]`;
+  if (!isObject(entry)) return invalid(key, "an object");
+  const id = suggestionIds.find((candidate) => candidate === entry.id);
+  const rating = ratingNames.find((candidate) => candidate === entry.rating);
+  const { value, accepted } = entry;
+  if (id === undefined) return invalid(`${key}.id`, "a known suggestion");
+  if (rating === undefined) return invalid(`${key}.rating`, `one of ${ratingNames.join(", ")}`);
+  if (!isRatingValue(value)) return invalid(`${key}.value`, "a number from 0 to 10");
+  if (typeof accepted !== "boolean") return invalid(`${key}.accepted`, "true or false");
+  return { id, rating, value, accepted };
+}
+
+/** What an existing manifest records about ratings, checked here so nothing later has to. */
+export function readRatingRecord(
+  manifest: Readonly<Record<string, unknown>>,
+): RatingRecord | undefined {
+  const ratings = readRatings(manifest.ratings);
+  const { suggestions: entries = [] } = manifest;
+  if (!Array.isArray(entries)) return invalid("suggestions", "a list");
+  const recorded = entries.map(readSuggestion);
+  return Object.keys(ratings).length === 0 ? undefined : { ratings, suggestions: recorded };
+}
+
 /**
- * A new rating replaces that rating's value and suggestions. `features` and `written`, the
- * instructions in AGENTS.md, describe the merged project.
+ * A new rating replaces that rating's value and suggestions. The others keep theirs, including
+ * whether an instruction was accepted. A feature is accepted when the merged project has it.
  */
 export function mergeRatingRecords(
-  existing: Partial<RatingRecord>,
-  generated: Partial<RatingRecord>,
-  features: readonly string[],
-  written: readonly InstructionId[],
+  existing: RatingRecord | undefined,
+  current: RatingRecord | undefined,
+  features: readonly unknown[],
 ): RatingRecord | undefined {
-  const given: Ratings = { ...existing.ratings, ...generated.ratings };
+  const given: Ratings = { ...existing?.ratings, ...current?.ratings };
   const ratings: Ratings = Object.fromEntries(
     ratingNames.flatMap((name) => (given[name] === undefined ? [] : [[name, given[name]]])),
   );
   if (Object.keys(ratings).length === 0) return undefined;
 
-  const current = [
-    ...(existing.suggestions ?? []).filter(
-      ({ rating }) => generated.ratings?.[rating] === undefined,
-    ),
-    ...(generated.suggestions ?? []),
+  const merged = [
+    ...(existing?.suggestions ?? []).filter(({ rating }) => current?.ratings[rating] === undefined),
+    ...(current?.suggestions ?? []),
   ];
   return {
     ratings,
     suggestions: ratingNames
-      .flatMap((name) => current.filter(({ rating }) => rating === name))
-      .map((suggestion) => ({
-        ...suggestion,
-        accepted: isInstruction(suggestion.id)
-          ? written.includes(suggestion.id)
-          : features.includes(suggestion.id),
-      })),
+      .flatMap((name) => merged.filter(({ rating }) => rating === name))
+      .map((suggestion) =>
+        isInstruction(suggestion.id)
+          ? suggestion
+          : { ...suggestion, accepted: features.includes(suggestion.id) },
+      ),
   };
 }
 
@@ -255,19 +299,9 @@ export function readmeRatingsSection(record: RatingRecord | undefined): string {
   return `\n## Project ratings\n\n${given.join("\n")}\n\n### Suggestions\n\n${lines.join("\n")}\n`;
 }
 
-const heading = (id: InstructionId): string => `**${id}**:`;
-
-export function instructionsIn(agents: string): readonly InstructionId[] {
-  return (Object.keys(instructions) as InstructionId[]).filter((id) =>
-    agents.includes(heading(id)),
-  );
-}
-
 export function agentInstructionsSection(record: RatingRecord | undefined): string {
   const paragraphs = (record?.suggestions ?? []).flatMap(({ id, accepted }) =>
-    accepted && isInstruction(id)
-      ? [`${heading(id)} ${instructions[id]} No check enforces this.`]
-      : [],
+    accepted && isInstruction(id) ? [`**${id}**: ${instructions[id]} No check enforces this.`] : [],
   );
   return paragraphs.length === 0
     ? ""

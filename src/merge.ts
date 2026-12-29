@@ -1,5 +1,3 @@
-import { mergeRatingRecords, type InstructionId, type RatingRecord } from "./ratings.js";
-
 export interface Reconciliation {
   readonly content: string;
   readonly changed: boolean;
@@ -21,8 +19,6 @@ export function reconcileFile(
   relativePath: string,
   existingContent: string,
   generatedContent: string,
-  /** The rating instructions the merged AGENTS.md holds, which only the manifest needs. */
-  instructions: readonly InstructionId[] = [],
 ): Reconciliation {
   if (existingContent === generatedContent) {
     return { content: existingContent, changed: false, conflicts: [] };
@@ -35,7 +31,7 @@ export function reconcileFile(
     return mergeJsonFile(relativePath, existingContent, generatedContent);
   }
   if (relativePath === ".agent-stack/manifest.json") {
-    return reconciled(mergeManifest(existingContent, generatedContent, instructions));
+    return reconciled(mergeManifest(existingContent, generatedContent));
   }
   if (relativePath === ".agent-stack/progress.json") {
     return reconciled(mergePreservingExisting(existingContent, generatedContent));
@@ -107,7 +103,7 @@ function mergeJsonFile(
   };
 }
 
-function parseJsonObject(relativePath: string, content: string): JsonObject {
+export function parseJsonObject(relativePath: string, content: string): JsonObject {
   try {
     const normalized = removeJsonTrailingCommas(stripJsonComments(content));
     const parsed: unknown = JSON.parse(normalized);
@@ -245,11 +241,7 @@ function mergePackageJson(existingContent: string, generatedContent: string): st
   return `${JSON.stringify(merged, null, 2)}\n`;
 }
 
-function mergeManifest(
-  existingContent: string,
-  generatedContent: string,
-  instructions: readonly InstructionId[],
-): string {
+function mergeManifest(existingContent: string, generatedContent: string): string {
   const existing = parseJsonObject(".agent-stack/manifest.json", existingContent);
   const generated = parseJsonObject(".agent-stack/manifest.json", generatedContent);
   const merged: JsonObject = { ...generated, ...existing };
@@ -271,13 +263,11 @@ function mergeManifest(
     merged.preset = generated.preset;
   }
 
-  const record = mergeRatingRecords(
-    existing as Partial<RatingRecord>,
-    generated as Partial<RatingRecord>,
-    merged.features.filter((feature): feature is string => typeof feature === "string"),
-    instructions,
-  );
-  if (record !== undefined) Object.assign(merged, record);
+  // The generated rating record already includes what the existing one keeps.
+  for (const key of ["ratings", "suggestions"]) {
+    const value = generated[key];
+    if (value !== undefined) merged[key] = value;
+  }
 
   return `${JSON.stringify(merged, null, 2)}\n`;
 }
@@ -316,11 +306,40 @@ function mergeGitignore(existingContent: string, generatedContent: string): stri
   return `${[...existingLines, ...additions].join("\n")}\n`;
 }
 
+function managedBlockPattern(): RegExp {
+  return new RegExp(`${escapeRegExp(markdownStart)}[\\s\\S]*?${escapeRegExp(markdownEnd)}`);
+}
+
+/**
+ * Swaps a generated section for its new text, or removes it when that is empty. A section counts
+ * only while it is exactly as generated: after any edit it is the user's. The new text takes the
+ * place of one old copy, the managed block's if it has one, and other copies are removed.
+ */
+export function replaceSection(content: string, previous: string, next: string): string {
+  if (previous === "" || previous === next) return content;
+  const unedited = new RegExp(`${escapeRegExp(previous)}(?=$|\\n|<!--)`, "g");
+  const block = managedBlockPattern().exec(content);
+  const parts =
+    block === null
+      ? [content]
+      : [content.slice(0, block.index), block[0], content.slice(block.index + block[0].length)];
+  const inBlock = block !== null && block[0].search(unedited) >= 0;
+  const target = inBlock ? 1 : parts.findIndex((part) => part.search(unedited) >= 0);
+  return parts
+    .map((part, index) => {
+      let replacement = index === target ? next : "";
+      return part.replace(unedited, () => {
+        const written = replacement;
+        replacement = "";
+        return written;
+      });
+    })
+    .join("");
+}
+
 function mergeMarkdown(existingContent: string, generatedContent: string): string {
   const block = `${markdownStart}\n${generatedContent.trim()}\n${markdownEnd}`;
-  const managedBlock = new RegExp(
-    `${escapeRegExp(markdownStart)}[\\s\\S]*?${escapeRegExp(markdownEnd)}`,
-  );
+  const managedBlock = managedBlockPattern();
   if (managedBlock.test(existingContent)) return existingContent.replace(managedBlock, block);
   return `${existingContent.trimEnd()}\n\n${block}\n`;
 }

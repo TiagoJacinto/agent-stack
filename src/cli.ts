@@ -49,6 +49,10 @@ interface CliOptions {
 
 interface InputReader {
   readonly ask: (prompt: string) => Promise<string>;
+  /** Asks a rating or suggestion question, which piped input has to reach. */
+  readonly askAboutRatings: (prompt: string) => Promise<string>;
+  /** Whether piped input ended before one of those questions. */
+  readonly endedDuringRatings: () => boolean;
   readonly close: () => void;
 }
 
@@ -105,6 +109,11 @@ async function main(): Promise<void> {
         requestedSelection = selectPreset(options.preset, options.packageManager);
       }
       selection = await confirmSelectionWarnings(input, requestedSelection, false);
+    }
+    if (input.endedDuringRatings()) {
+      throw new Error(
+        "The input ended before the project ratings questions were answered. Nothing was written.",
+      );
     }
     const rating = ratingRecord(ratings, selection.features, declined);
     if (selection.mode === "features") selection = { ...selection, rating };
@@ -164,7 +173,9 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
       if (optionName === "preset") preset = value;
       if (optionName === "features") features = value;
       if (optionName === "package-manager") packageManager = value;
-      if (optionName === "without") without = parseDeclined(value);
+      if (optionName === "without") {
+        without = [...new Set([...without, ...parseDeclined(value)])];
+      }
       const rating = ratingNames.find((candidate) => candidate === optionName);
       if (rating !== undefined) {
         ratings = { ...ratings, [rating]: parseRating(value, `--${rating}`) };
@@ -337,7 +348,7 @@ async function promptForRating(input: InputReader, name: RatingName): Promise<nu
     `${question}\n${anchors.map(([value, anchor]) => `  ${value} - ${anchor}`).join("\n")}\n`,
   );
   for (;;) {
-    const response = (await input.ask(`${name} (${acceptedValues}) [skip]: `)).trim();
+    const response = (await input.askAboutRatings(`${name} (${acceptedValues}) [skip]: `)).trim();
     if (/^(|skip|no?)$/i.test(response)) return undefined;
     try {
       return parseRating(response, name);
@@ -354,7 +365,9 @@ async function confirmSuggestion(
   indent = "",
 ): Promise<boolean> {
   const response = (
-    await input.ask(`${indent}Include ${label}? (suggested by ${rating} ${value}) [Y/n]: `)
+    await input.askAboutRatings(
+      `${indent}Include ${label}? (suggested by ${rating} ${value}) [Y/n]: `,
+    )
   ).trim();
   return !/^no?$/i.test(response);
 }
@@ -467,25 +480,39 @@ async function createInputReader(needsInput: boolean): Promise<InputReader> {
   if (!needsInput) {
     return {
       ask: async () => "",
+      askAboutRatings: async () => "",
+      endedDuringRatings: () => false,
       close: () => undefined,
     };
   }
 
   if (stdin.isTTY) {
     const terminal = createInterface({ input: stdin, output: stdout });
+    const ask = (prompt: string) => terminal.question(prompt);
     return {
-      ask: (prompt) => terminal.question(prompt),
+      ask,
+      askAboutRatings: ask,
+      endedDuringRatings: () => false,
       close: () => terminal.close(),
     };
   }
 
   const lines = (await readPipedInput()).split(/\r?\n/);
+  // A final newline ends the last answer. It is not another, blank one.
+  if (lines.at(-1) === "") lines.pop();
   let index = 0;
+  let endedDuringRatings = false;
+  const ask = async (prompt: string) => {
+    stdout.write(prompt);
+    return lines[index++] ?? "";
+  };
   return {
-    ask: async (prompt) => {
-      stdout.write(prompt);
-      return lines[index++] ?? "";
+    ask,
+    askAboutRatings: (prompt) => {
+      if (index >= lines.length) endedDuringRatings = true;
+      return ask(prompt);
     },
+    endedDuringRatings: () => endedDuringRatings,
     close: () => undefined,
   };
 }

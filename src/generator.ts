@@ -2,9 +2,15 @@ import { lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from "node
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import type { FeatureSelection } from "./catalog.js";
-import { prepareNewFile, reconcileFile } from "./merge.js";
-import { projectFiles, projectReadme } from "./project-template.js";
-import { instructionsIn, type InstructionId, type RatingRecord } from "./ratings.js";
+import { parseJsonObject, prepareNewFile, reconcileFile, replaceSection } from "./merge.js";
+import { projectFiles } from "./project-template.js";
+import {
+  agentInstructionsSection,
+  mergeRatingRecords,
+  readmeRatingsSection,
+  readRatingRecord,
+  type RatingRecord,
+} from "./ratings.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -48,13 +54,26 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   await ensureTargetDirectoryExists(directory);
 
   const projectName = normalizePackageName(basename(directory));
-  const files = { ...projectFiles(projectName, options.selection, { examples: false }) };
-  const instructions = await mergedInstructions(directory, files);
-  const rating = await mergedRating(directory, files, instructions);
-  if (rating !== undefined) {
-    files["README.md"] = projectReadme(projectName, options.selection, rating);
-  }
-  const changes = await planMerge(directory, files, instructions);
+  const { selection } = options;
+  const recorded = await readRecordedProject(directory);
+  const rating = mergeRatingRecords(
+    recorded.rating,
+    selection.mode === "features" ? selection.rating : undefined,
+    [...selection.features, ...recorded.features],
+  );
+  const files = projectFiles(projectName, selection, { examples: false, rating });
+  const changes = await planMerge(directory, files, [
+    {
+      path: "README.md",
+      previous: readmeRatingsSection(recorded.rating),
+      next: readmeRatingsSection(rating),
+    },
+    {
+      path: "AGENTS.md",
+      previous: agentInstructionsSection(recorded.rating),
+      next: agentInstructionsSection(rating),
+    },
+  ]);
 
   if (changes.conflicts.length > 0) {
     throw new MergeConflictError(changes.conflicts);
@@ -64,41 +83,20 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   return { directory, files: Object.keys(changes.files).sort(), rating };
 }
 
-async function readProjectFile(directory: string, path: string): Promise<string | undefined> {
+/** What the existing manifest says the project already has. */
+async function readRecordedProject(
+  directory: string,
+): Promise<{ readonly features: readonly unknown[]; readonly rating: RatingRecord | undefined }> {
+  const path = ".agent-stack/manifest.json";
   const destination = resolve(directory, path);
   await assertSafeDestination(directory, path, destination);
-  return readExistingFile(destination);
-}
-
-/** The rating instructions AGENTS.md will hold, including any an earlier run left there. */
-async function mergedInstructions(
-  directory: string,
-  generatedFiles: Readonly<Record<string, string>>,
-): Promise<readonly InstructionId[]> {
-  const path = "AGENTS.md";
-  const generated = generatedFiles[path];
-  const existing = await readProjectFile(directory, path);
-  if (existing === undefined) return instructionsIn(generated ?? "");
-  return instructionsIn(
-    generated === undefined ? existing : reconcileFile(path, existing, generated).content,
-  );
-}
-
-/** The ratings the merged manifest will hold, so that the README can list all of them. */
-async function mergedRating(
-  directory: string,
-  generatedFiles: Readonly<Record<string, string>>,
-  instructions: readonly InstructionId[],
-): Promise<RatingRecord | undefined> {
-  const path = ".agent-stack/manifest.json";
-  const generated = generatedFiles[path] ?? "{}";
-  const existing = await readProjectFile(directory, path);
-  const merged =
-    existing === undefined
-      ? generated
-      : reconcileFile(path, existing, generated, instructions).content;
-  const { ratings, suggestions } = JSON.parse(merged) as Partial<RatingRecord>;
-  return ratings === undefined ? undefined : { ratings, suggestions: suggestions ?? [] };
+  const content = await readExistingFile(destination);
+  if (content === undefined) return { features: [], rating: undefined };
+  const manifest = parseJsonObject(path, content);
+  return {
+    features: Array.isArray(manifest.features) ? manifest.features : [],
+    rating: readRatingRecord(manifest),
+  };
 }
 
 async function writeFiles(
@@ -114,35 +112,55 @@ async function writeFiles(
   }
 }
 
+/** A section that rating records put in a file, as it was and as it should be. */
+interface SectionChange {
+  readonly path: string;
+  readonly previous: string;
+  readonly next: string;
+}
+
+/**
+ * A file this run generates is reconciled with the existing one. A file it does not generate is
+ * read only to change a section an earlier run wrote there.
+ */
 async function planMerge(
   directory: string,
   files: Readonly<Record<string, string>>,
-  instructions: readonly InstructionId[],
+  sections: readonly SectionChange[],
 ): Promise<{ readonly files: Record<string, string>; readonly conflicts: readonly string[] }> {
   const planned: Record<string, string> = {};
   const conflicts: string[] = [];
+  const outdated = sections.filter(({ previous, next }) => previous !== "" && previous !== next);
+  const paths = new Set([...Object.keys(files), ...outdated.map(({ path }) => path)]);
 
-  for (const [relativePath, generatedContent] of Object.entries(files)) {
+  for (const relativePath of paths) {
+    const generatedContent = files[relativePath];
     const destination = resolve(directory, relativePath);
     await assertSafeDestination(directory, relativePath, destination);
     const existingContent = await readExistingFile(destination);
 
     if (existingContent === undefined) {
-      planned[relativePath] = prepareNewFile(relativePath, generatedContent);
+      if (generatedContent !== undefined) {
+        planned[relativePath] = prepareNewFile(relativePath, generatedContent);
+      }
       continue;
     }
-    const reconciliation = reconcileFile(
-      relativePath,
-      existingContent,
-      generatedContent,
-      instructions,
-    );
+    const section = outdated.find(({ path }) => path === relativePath);
+    const current =
+      section === undefined
+        ? existingContent
+        : replaceSection(
+            existingContent,
+            section.previous,
+            // A regenerated file gets the new section with the rest of its block.
+            generatedContent === undefined ? section.next : "",
+          );
+    const reconciliation =
+      generatedContent === undefined
+        ? { content: current, conflicts: [] }
+        : reconcileFile(relativePath, current, generatedContent);
     conflicts.push(...reconciliation.conflicts);
-    if (
-      reconciliation.changed &&
-      reconciliation.conflicts.length === 0 &&
-      reconciliation.content !== existingContent
-    ) {
+    if (reconciliation.conflicts.length === 0 && reconciliation.content !== existingContent) {
       planned[relativePath] = reconciliation.content;
     }
   }

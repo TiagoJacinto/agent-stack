@@ -35,7 +35,14 @@ export function projectFiles(
   projectName: string,
   selection: FeatureSelection,
   /** Example code and its tests, which a new project starts with and a merge leaves out. */
-  { examples }: { readonly examples: boolean },
+  {
+    examples,
+    rating = selection.mode === "features" ? selection.rating : undefined,
+  }: {
+    readonly examples: boolean;
+    /** The ratings to write, which after a merge include those of earlier runs. */
+    readonly rating?: RatingRecord | undefined;
+  },
 ): Readonly<Record<string, string>> {
   const files: Record<string, string> = {
     "package.json": packageJson(projectName, selection, examples),
@@ -48,8 +55,8 @@ export function projectFiles(
       .stryker-tmp/
       .DS_Store
     `,
-    "README.md": projectReadme(projectName, selection),
-    ".agent-stack/manifest.json": manifest(selection),
+    "README.md": projectReadme(projectName, selection, rating),
+    ".agent-stack/manifest.json": manifest(selection, rating),
   };
 
   if (has(selection, "vite-react")) {
@@ -102,7 +109,7 @@ export function projectFiles(
     `;
   }
   if (has(selection, "agent-context")) {
-    Object.assign(files, agentContextFiles(selection));
+    Object.assign(files, agentContextFiles(selection, rating));
   }
 
   return files;
@@ -705,10 +712,10 @@ const checkDescriptions: readonly (readonly [FeatureId, string])[] = [
   ],
 ];
 
-export function projectReadme(
+function projectReadme(
   projectName: string,
   selection: FeatureSelection,
-  rating: RatingRecord | undefined = selection.mode === "features" ? selection.rating : undefined,
+  rating: RatingRecord | undefined,
 ): string {
   const viteReact = has(selection, "vite-react");
   const runScript = (script: string): string =>
@@ -766,10 +773,11 @@ export function projectReadme(
   return `${readme}${readmeRatingsSection(rating)}`;
 }
 
-function agentContextFiles(selection: FeatureSelection): Readonly<Record<string, string>> {
-  const instructions = agentInstructionsSection(
-    selection.mode === "features" ? selection.rating : undefined,
-  );
+function agentContextFiles(
+  selection: FeatureSelection,
+  rating: RatingRecord | undefined,
+): Readonly<Record<string, string>> {
+  const instructions = agentInstructionsSection(rating);
   const files = {
     "AGENTS.md": text`
       # Agent instructions
@@ -798,7 +806,7 @@ function agentContextFiles(selection: FeatureSelection): Readonly<Record<string,
   return { ...files, "AGENTS.md": `${files["AGENTS.md"]}${instructions}` };
 }
 
-function manifest(selection: FeatureSelection): string {
+function manifest(selection: FeatureSelection, rating: RatingRecord | undefined): string {
   if (selection.mode === "preset") {
     return json({
       schemaVersion: 1,
@@ -818,7 +826,7 @@ function manifest(selection: FeatureSelection): string {
       ...(selection.omitted.length > 0 ? { omitted: selection.omitted } : {}),
     },
     features: selection.features,
-    ...selection.rating,
+    ...rating,
   });
 }
 
