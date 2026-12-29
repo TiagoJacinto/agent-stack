@@ -38,7 +38,8 @@ export type ImportStatement = {
 export function parseModule(content: string): Module {
   const file = parse(content, {
     sourceType: "module",
-    plugins: ["typescript"],
+    // Projects written before `with` replaced `assert` still have the old import attributes.
+    plugins: ["typescript", "deprecatedImportAssert"],
     createParenthesizedExpressions: true,
     tokens: true,
   });

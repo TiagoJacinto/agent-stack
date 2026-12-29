@@ -55,9 +55,6 @@ export function reconcileFile(
     return { content: existingContent, changed: false, conflicts: [] };
   }
 
-  if (relativePath === "package.json") {
-    return mergePackageJson(existingContent, generatedContent);
-  }
   if (relativePath === "tsconfig.json" || relativePath === "tsconfig.build.json") {
     return mergeJsonFile(relativePath, existingContent, generatedContent);
   }
@@ -279,7 +276,15 @@ function strictLintConflicts(existing: JsonObject): readonly string[] {
   });
 }
 
-function mergePackageJson(existingContent: string, generatedContent: string): Reconciliation {
+/**
+ * Adds what is missing and keeps what exists, except the scripts for which `isGenerated` holds:
+ * those become the ones generated now.
+ */
+export function mergePackageJson(
+  existingContent: string,
+  generatedContent: string,
+  isGenerated: (name: string, script: JsonValue) => boolean,
+): Reconciliation {
   const existing = parseJsonObject("package.json", existingContent);
   const generated = parseJsonObject("package.json", generatedContent);
   const strictLint =
@@ -298,6 +303,13 @@ function mergePackageJson(existingContent: string, generatedContent: string): Re
   const existingScripts = isJsonObject(existing.scripts) ? existing.scripts : undefined;
   if (scripts?.test === "vitest run" && existingScripts?.test === undefined) {
     scripts.test = "vitest run --passWithNoTests";
+  }
+  if (scripts && existingScripts && isJsonObject(generated.scripts)) {
+    const replaced = Object.entries(generated.scripts).filter(([name]) => {
+      const script = existingScripts[name];
+      return script !== undefined && isGenerated(name, script);
+    });
+    Object.assign(scripts, Object.fromEntries(replaced));
   }
 
   return reconciled(`${JSON.stringify(merged, null, 2)}\n`);
@@ -688,6 +700,7 @@ export function addMutationStep(
 }
 
 function runsMutation(line: string): boolean {
+  if (/^\s*(?:-\s+)?name\s*:/.test(line)) return false;
   return /\b(?:(?:pnpm|bun|npm|yarn)(?:\s+run)?\s+mutation|stryker\s+run)(?![\w:-])/.test(
     line.replace(/(?:^|\s)#.*/, ""),
   );

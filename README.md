@@ -70,6 +70,10 @@ The generated project records and uses the package manager selected during inter
 
 Merge reconciles supported artifacts semantically: package scripts and dependencies by name, JSON configuration by key and array entry, linter imports and extensions, workflow triggers/jobs/steps, and Markdown inside `agent-stack` managed blocks. User-owned values are preserved; incompatible JSON values report the exact key and prevent all writes. A config that cannot be edited safely, or an installed Oxlint too old for `strict-lint`, is also reported and prevents all writes. Repeating the same merge is idempotent.
 
+A merge replaces a `package.json` script only when it is exactly what the CLI generates for the features recorded in `.agent-stack/manifest.json`, so `check` and `lint` also run the added checks. Any other script is yours and stays as it is. For each selected check that `check` does not surely run, or `mutation` for mutation testing, the merge still succeeds and prints a line that names the script and the command to add, for example `Not checked yet: package.json: the kept script "check" does not run Oxlint. Add "pnpm lint" to it.` Pipes, `||`, and tools such as `run-s` are not followed, so a line can also name a check that already runs. Repeating the merge prints the same lines until the script runs the check.
+
+A Stryker config that Stryker reads before `stryker.config.mjs`, such as `stryker.config.json`, is reported when `mutation-testing` is merged and prevents all writes.
+
 ## Publish to npm
 
 The package is public and publishes as `create-better-agent-stack`. To publish a local version manually:

@@ -35,16 +35,18 @@ export function projectFiles(
   selection: FeatureSelection,
   {
     examples,
-    installed = [],
+    whole = selection,
+    scripts = projectScripts(whole),
   }: {
     /** Example code and its tests, which a new project starts with and a merge leaves out. */
     readonly examples: boolean;
-    /** What an existing project already has from earlier commands. */
-    readonly installed?: readonly string[];
+    /** The selection together with what earlier commands added to the project. */
+    readonly whole?: FeatureSelection;
+    readonly scripts?: Readonly<Record<string, string>>;
   },
 ): Readonly<Record<string, string>> {
   const files: Record<string, string> = {
-    "package.json": packageJson(projectName, selection, examples),
+    "package.json": packageJson(projectName, selection, { examples, scripts }),
     "tsconfig.json": tsconfig(selection),
     ".gitignore": text`
       node_modules/
@@ -97,10 +99,7 @@ export function projectFiles(
     files["stryker.config.mjs"] = strykerConfig(selection);
   }
   if (has(selection, "github-actions")) {
-    files[".github/workflows/ci.yml"] = githubWorkflow(
-      selection,
-      has(selection, "mutation-testing") || installed.includes("mutation-testing"),
-    );
+    files[".github/workflows/ci.yml"] = githubWorkflow(selection, has(whole, "mutation-testing"));
   }
   if (has(selection, "gitleaks")) {
     files[".gitleaks.toml"] = text`
@@ -150,20 +149,91 @@ function selectedStarters(
   );
 }
 
-function packageJson(projectName: string, selection: FeatureSelection, examples: boolean): string {
+/** A command that checks the project, and the script that runs it. */
+export interface ProjectCheck {
+  readonly tool: "oxfmt" | "oxlint" | "eslint" | "tsc" | "vite" | "vitest" | "stryker";
+  readonly script: string;
+  readonly command: string;
+}
+
+/** `tests` is false for an existing project without that folder, which ESLint refuses to lint. */
+export function projectChecks(
+  selection: FeatureSelection,
+  { tests = true }: { readonly tests?: boolean } = {},
+): readonly ProjectCheck[] {
+  const lintTargets = [
+    "src",
+    ...(has(selection, "vitest") ? ["tests"] : []),
+    ...(has(selection, "vite-react") ? ["vite.config.ts"] : []),
+  ].join(" ");
+  const oxlintTargets = has(selection, "strict-lint")
+    ? `${lintTargets} oxlint.config.ts oxlint.strict.mjs oxlint.strict.d.mts`
+    : lintTargets;
+  const eslintOptions =
+    has(selection, "vitest") && !tests ? "--no-error-on-unmatched-pattern " : "";
+  const checks: readonly (readonly [boolean, ProjectCheck])[] = [
+    [
+      has(selection, "oxfmt"),
+      { tool: "oxfmt", script: "format:check", command: "oxfmt --check ." },
+    ],
+    [
+      has(selection, "oxlint"),
+      {
+        tool: "oxlint",
+        script: "lint",
+        command: has(selection, "eslint") ? `oxlint ${oxlintTargets}` : "oxlint .",
+      },
+    ],
+    [
+      has(selection, "eslint"),
+      { tool: "eslint", script: "lint", command: `eslint ${eslintOptions}${lintTargets}` },
+    ],
+    [true, { tool: "tsc", script: "typecheck", command: "tsc --noEmit" }],
+    [has(selection, "vite-react"), { tool: "vite", script: "build", command: "vite build" }],
+    [has(selection, "vitest"), { tool: "vitest", script: "test", command: "vitest run" }],
+    [
+      has(selection, "mutation-testing"),
+      { tool: "stryker", script: "mutation", command: "stryker run" },
+    ],
+  ];
+  return checks.flatMap(([selected, check]) => (selected ? [check] : []));
+}
+
+export function projectScripts(
+  selection: FeatureSelection,
+  options?: Parameters<typeof projectChecks>[1],
+): Readonly<Record<string, string>> {
+  const checks = projectChecks(selection, options);
+  const names = [...new Set(checks.map(({ script }) => script))];
+  return {
+    ...(has(selection, "vite-react")
+      ? { dev: "vite", build: "vite build", preview: "vite preview" }
+      : { dev: "tsx watch src/index.ts", build: "tsc -p tsconfig.build.json" }),
+    typecheck: "tsc --noEmit",
+    ...(has(selection, "oxfmt") ? { format: "oxfmt ." } : {}),
+    ...Object.fromEntries(
+      names.map((name) => [
+        name,
+        checks.flatMap(({ script, command }) => (script === name ? [command] : [])).join(" && "),
+      ]),
+    ),
+    // Mutation testing is too slow for `check`, so it has a CI step of its own.
+    check: names
+      .filter((name) => name !== "mutation")
+      .map((name) => packageScriptCommand(selection.packageManager, name))
+      .join(" && "),
+  };
+}
+
+function packageJson(
+  projectName: string,
+  selection: FeatureSelection,
+  {
+    examples,
+    scripts,
+  }: { readonly examples: boolean; readonly scripts: Readonly<Record<string, string>> },
+): string {
   const viteReact = has(selection, "vite-react");
-  const scripts: Record<string, string> = viteReact
-    ? {
-        dev: "vite",
-        build: "vite build",
-        preview: "vite preview",
-        typecheck: "tsc --noEmit",
-      }
-    : {
-        dev: "tsx watch src/index.ts",
-        build: "tsc -p tsconfig.build.json",
-        typecheck: "tsc --noEmit",
-      };
   const dependencies: Record<string, string> = viteReact
     ? { react: "^19.0.0", "react-dom": "^19.0.0" }
     : {};
@@ -172,13 +242,6 @@ function packageJson(projectName: string, selection: FeatureSelection, examples:
     typescript: "^5.8.3",
   };
   if (!viteReact) devDependencies.tsx = "^4.20.3";
-  const checks: string[] = [];
-  const lintCommands: string[] = [];
-  const lintTargets = [
-    "src",
-    ...(has(selection, "vitest") ? ["tests"] : []),
-    ...(viteReact ? ["vite.config.ts"] : []),
-  ].join(" ");
 
   if (viteReact) {
     Object.assign(devDependencies, {
@@ -198,31 +261,14 @@ function packageJson(projectName: string, selection: FeatureSelection, examples:
       devDependencies["oxc-transform-react"] = "^0.145.0";
     }
   }
-  if (has(selection, "oxfmt")) {
-    scripts.format = "oxfmt .";
-    scripts["format:check"] = "oxfmt --check .";
-    devDependencies.oxfmt = "^0.16.0";
-    checks.push(packageScriptCommand(selection.packageManager, "format:check"));
-  }
-  if (has(selection, "oxlint")) {
-    devDependencies.oxlint = "^1.81.0";
-    const strictConfigs = "oxlint.config.ts oxlint.strict.mjs oxlint.strict.d.mts";
-    const oxlintTargets = has(selection, "strict-lint")
-      ? `${lintTargets} ${strictConfigs}`
-      : lintTargets;
-    lintCommands.push(has(selection, "eslint") ? `oxlint ${oxlintTargets}` : "oxlint .");
-  }
+  if (has(selection, "oxfmt")) devDependencies.oxfmt = "^0.16.0";
+  if (has(selection, "oxlint")) devDependencies.oxlint = "^1.81.0";
   if (has(selection, "strict-lint")) devDependencies["oxlint-tsgolint"] = "^7.1.2000";
   if (has(selection, "eslint")) {
     devDependencies.eslint = "^10.9.1";
-    lintCommands.push(`eslint ${lintTargets}`);
     if (has(selection, "ultracite")) {
       Object.assign(devDependencies, eslintSupportDependencies);
     }
-  }
-  if (lintCommands.length > 0) {
-    scripts.lint = lintCommands.join(" && ");
-    checks.push(packageScriptCommand(selection.packageManager, "lint"));
   }
   if (has(selection, "anti-slop") && !has(selection, "ultracite")) {
     devDependencies["@oxlint/plugins"] = "1.81.0";
@@ -231,14 +277,7 @@ function packageJson(projectName: string, selection: FeatureSelection, examples:
     devDependencies.ultracite = "^7.10.8";
   }
 
-  checks.push(packageScriptCommand(selection.packageManager, "typecheck"));
-  if (viteReact) checks.push(packageScriptCommand(selection.packageManager, "build"));
-
-  if (has(selection, "vitest")) {
-    scripts.test = "vitest run";
-    devDependencies.vitest = viteReact ? "^4.1.0" : "^3.2.2";
-    checks.push(packageScriptCommand(selection.packageManager, "test"));
-  }
+  if (has(selection, "vitest")) devDependencies.vitest = viteReact ? "^4.1.0" : "^3.2.2";
   if (has(selection, "property-testing")) {
     devDependencies["@fast-check/vitest"] = "^0.3.0";
     devDependencies["fast-check"] = "^4.9.0";
@@ -247,11 +286,9 @@ function packageJson(projectName: string, selection: FeatureSelection, examples:
   if (has(selection, "mutation-testing")) {
     // Only the example App test renders into a DOM.
     if (viteReact && examples) devDependencies.jsdom = "^27.0.0";
-    scripts.mutation = "stryker run";
     devDependencies["@stryker-mutator/core"] = "^10.0.0";
     devDependencies["@stryker-mutator/vitest-runner"] = "^10.0.0";
   }
-  scripts.check = checks.join(" && ");
 
   const packageContents: Record<string, unknown> = {
     name: projectName,

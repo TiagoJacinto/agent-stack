@@ -1,15 +1,28 @@
 import { lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
-import type { FeatureSelection, PackageManager } from "./catalog.js";
+import {
+  coreFeatures,
+  featureCatalog,
+  type FeatureId,
+  type FeatureSelection,
+  type PackageManager,
+} from "./catalog.js";
 import {
   addMutationStep,
+  mergePackageJson,
   parseJsonObject,
   prepareNewFile,
   reconcileFile,
   type Reconciliation,
 } from "./merge.js";
-import { packageScriptCommand, projectFiles } from "./project-template.js";
+import {
+  packageScriptCommand,
+  projectChecks,
+  projectFiles,
+  projectScripts,
+} from "./project-template.js";
+import { missingChecks } from "./scripts.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -19,6 +32,8 @@ export interface GenerateProjectOptions {
 export interface GeneratedProject {
   readonly directory: string;
   readonly files: readonly string[];
+  /** What the user still has to do for every selected check to run. */
+  readonly notices: readonly string[];
 }
 
 export class MergeConflictError extends Error {
@@ -40,7 +55,7 @@ export async function generateProject(options: GenerateProjectOptions): Promise<
   const files = projectFiles(projectName, options.selection, { examples: true });
   await writeFiles(directory, files);
 
-  return { directory, files: Object.keys(files).sort() };
+  return { directory, files: Object.keys(files).sort(), notices: [] };
 }
 
 export async function mergeProject(options: GenerateProjectOptions): Promise<GeneratedProject> {
@@ -50,29 +65,48 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   const projectName = normalizePackageName(basename(directory));
   const { selection } = options;
   const installed = await readInstalled(directory);
-  const files = projectFiles(projectName, selection, {
-    examples: false,
-    installed: installed.features,
-  });
+  const packageManager = installed?.packageManager ?? selection.packageManager;
+  const whole: FeatureSelection = {
+    ...selection,
+    packageManager,
+    features: [...new Set([...(installed?.features ?? []), ...selection.features])],
+  };
+  const entries = await readdir(directory);
+  const tests = { tests: entries.includes("tests") };
+  const scripts = projectScripts(whole, tests);
+  const files = projectFiles(projectName, selection, { examples: false, whole, scripts });
   // A workflow from an earlier command gains the new step, and nothing else.
-  const command = packageScriptCommand(installed.packageManager, "mutation");
+  const command = packageScriptCommand(packageManager, "mutation");
   const addsMutationStep =
     selection.features.includes("mutation-testing") &&
     !selection.features.includes("github-actions") &&
-    installed.features.includes("github-actions");
+    installed?.features.includes("github-actions") === true;
   const changes = await planMerge(directory, {
     ...reconcileFiles(files),
+    "package.json": reconcilePackageJson(files["package.json"] ?? "", { installed, whole }),
     ...(addsMutationStep
       ? { [ciWorkflow]: (existing: string | undefined) => addMutationStep(existing, command) }
       : {}),
   });
 
-  if (changes.conflicts.length > 0) {
-    throw new MergeConflictError(changes.conflicts);
-  }
+  const conflicts = [
+    ...changes.conflicts,
+    ...(selection.features.includes("mutation-testing") ? hidingStrykerConfigs(entries) : []),
+  ];
+  if (conflicts.length > 0) throw new MergeConflictError(conflicts);
 
   await writeFiles(directory, changes.files);
-  return { directory, files: Object.keys(changes.files).sort() };
+  const merged = parseJsonObject(
+    "package.json",
+    await readFile(resolve(directory, "package.json"), "utf8"),
+  );
+  return {
+    directory,
+    files: Object.keys(changes.files).sort(),
+    notices: missingChecks(stringEntries(merged.scripts), projectChecks(whole, tests), (script) =>
+      packageScriptCommand(packageManager, script),
+    ),
+  };
 }
 
 async function writeFiles(
@@ -91,20 +125,77 @@ async function writeFiles(
 const manifestPath = ".agent-stack/manifest.json";
 const ciWorkflow = ".github/workflows/ci.yml";
 
-/** What earlier commands recorded in the project's manifest. */
-async function readInstalled(directory: string): Promise<{
-  readonly features: readonly string[];
+/** The files Stryker uses before it looks for `stryker.config.mjs`, found by running it. */
+const earlierStrykerConfigs = [
+  "stryker.conf.json",
+  "stryker.conf.js",
+  "stryker.conf.mjs",
+  "stryker.conf.cjs",
+  "stryker.config.json",
+  "stryker.config.js",
+];
+
+function hidingStrykerConfigs(entries: readonly string[]): readonly string[] {
+  return earlierStrykerConfigs
+    .filter((name) => entries.includes(name))
+    .map(
+      (name) =>
+        `${name}: Stryker reads it instead of stryker.config.mjs. Move its settings to stryker.config.mjs and delete it`,
+    );
+}
+
+/** The selection that earlier commands recorded in the project's manifest, if there is one. */
+interface Installed {
+  readonly features: readonly FeatureId[];
   readonly packageManager: PackageManager;
-}> {
+}
+
+async function readInstalled(directory: string): Promise<Installed | undefined> {
   const path = resolve(directory, manifestPath);
   await assertSafeDestination(directory, manifestPath, path);
   const content = await readExistingFile(path);
-  const manifest = content === undefined ? {} : parseJsonObject(manifestPath, content);
+  if (content === undefined) return undefined;
+  const manifest = parseJsonObject(manifestPath, content);
   const features = Array.isArray(manifest.features) ? manifest.features : [];
   return {
-    features: features.filter((feature) => typeof feature === "string"),
+    features: features.filter(isFeatureId),
     packageManager: manifest.packageManager === "bun" ? "bun" : "pnpm",
   };
+}
+
+function isFeatureId(value: unknown): value is FeatureId {
+  const core: readonly unknown[] = [...coreFeatures, "typescript-node-bun"];
+  return core.includes(value) || featureCatalog.some(({ id }) => id === value);
+}
+
+/** A script that is exactly what earlier commands generated is replaced; any other is kept. */
+function reconcilePackageJson(
+  generated: string,
+  { installed, whole }: { readonly installed: Installed | undefined; whole: FeatureSelection },
+): Reconcile {
+  // The two forms of each script: with a `tests` folder and without one.
+  const variants = (features: readonly FeatureId[]): readonly Readonly<Record<string, string>>[] =>
+    [true, false].map((tests) => projectScripts({ ...whole, features }, { tests }));
+  const before = installed === undefined ? [] : variants(installed.features);
+  const now = variants(whole.features);
+  return (existing) =>
+    existing === undefined
+      ? { content: prepareNewFile("package.json", generated), changed: true, conflicts: [] }
+      : mergePackageJson(
+          existing,
+          generated,
+          (name, script) =>
+            before.some((scripts) => scripts[name] === script) &&
+            !now.some((scripts) => scripts[name] === script),
+        );
+}
+
+function stringEntries(value: unknown): Readonly<Record<string, string>> {
+  return Object.fromEntries(
+    Object.entries(value ?? {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
 }
 
 /** Turns the text a file has now, if there is one, into the text it should have. */
