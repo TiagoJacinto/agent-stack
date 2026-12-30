@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     branches: [main]
+  # Publishes the version in package.json again when a release's publish step failed.
+  workflow_dispatch:
 
 concurrency:
   group: release-main
@@ -41,7 +43,9 @@ jobs:
 
   publish:
     needs: release
-    if: needs.release.outputs.release_created == 'true'
+    if: >-
+      needs.release.outputs.release_created == 'true' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -55,10 +59,9 @@ jobs:
           bun-version: 1.3.14
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          # npm trusted publishing needs npm 11.5.1 or later.
+          node-version: 24
           registry-url: https://registry.npmjs.org
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: npm publish --access public --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
