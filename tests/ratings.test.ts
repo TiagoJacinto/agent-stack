@@ -292,7 +292,7 @@ describe("rating options", () => {
     const result = await runCli(
       ["--name", "asked", "--without", "typed-errors"],
       workspace,
-      `${ratings.join("\n")}\n${"\n".repeat(15)}n\n`,
+      `${ratings.join("\n")}\n${"\n".repeat(22)}n\n`,
     );
 
     expect(result.code, result.stderr).toBe(0);
