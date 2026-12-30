@@ -253,26 +253,14 @@ step "Enable Allow GitHub Actions to create and approve pull requests."
 step "Select Save."
 pause "Press Enter after GitHub confirms the settings were saved"
 
-stage "Create the npm publication token"
-say "The unpublished package needs a temporary CI token for its first automated publication."
-printf '  %s⚠ %s%s\n' "$RED" "Because create-better-agent-stack does not exist on npm yet, package-specific restriction may not be available. Use the shortest practical expiration and rotate to npm trusted publishing after the first release." "$RESET"
-open_url "https://www.npmjs.com/settings/~/tokens"
-step "Select Generate New Token, then choose Granular Access Token."
-step "Name it create-better-agent-stack-github-actions and choose the shortest expiration you can maintain."
-step "Under Packages and scopes, grant Read and write access. If the unpublished package cannot be selected, choose All packages temporarily."
-step "Enable Bypass two-factor authentication only because GitHub Actions must publish unattended."
-step "Generate the token and copy it now; npm will not show it again."
-ask_secret NPM_TOKEN "Paste the npm token:"
-if [[ -z "$NPM_TOKEN" ]]; then
-  warn "an npm token is required"
-  exit 1
-fi
-set_secret NPM_TOKEN "$NPM_TOKEN"
-if [[ ! " ${WRITTEN_SECRET[*]} " =~ " NPM_TOKEN " ]]; then
-  open_url "https://github.com/${REPOSITORY_SLUG}/settings/secrets/actions/new"
-  step "Set the secret name to NPM_TOKEN and paste the token as its value, then select Add secret."
-  pause "Press Enter after GitHub confirms the secret was added"
-fi
+stage "Trust the release workflow on npm"
+say "npm trusted publishing lets the workflow publish without a stored token."
+open_url "https://www.npmjs.com/package/create-better-agent-stack/access"
+step "Under Trusted Publisher, select GitHub Actions."
+step "Set the organization or user to ${REPOSITORY_SLUG%/*}, the repository to ${REPOSITORY_SLUG#*/}, and the workflow filename to release.yml."
+step "Under Allowed actions, select Allow npm publish."
+step "Select Set up connection and complete two-factor authentication."
+pause "Press Enter after npm lists the trusted publisher"
 
 stage "Verify release readiness"
 say "This stage checks configuration without creating a release."
@@ -281,17 +269,6 @@ if [[ -f .github/workflows/release.yml ]]; then
 else
   warn "missing .github/workflows/release.yml"
   exit 1
-fi
-if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  if gh secret list | grep -q '^NPM_TOKEN'; then
-    say "✓ GitHub secret NPM_TOKEN exists"
-  else
-    warn "GitHub secret NPM_TOKEN was not found"
-    SKIPPED+=("verify GitHub secret NPM_TOKEN")
-  fi
-else
-  SKIPPED+=("verify GitHub workflow and secret with gh")
-  warn "gh is unavailable or unauthenticated, so remote verification was skipped"
 fi
 if confirm "Run the complete local release gate now? It takes about 3 minutes."; then
   bun run check

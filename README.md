@@ -138,6 +138,8 @@ Run the one-time setup wizard:
 ./scripts/setup-releases.sh
 ```
 
-It connects the GitHub repository, guides the required Actions permissions, captures the npm token as a hidden value, writes it only to the GitHub secret `NPM_TOKEN`, and verifies release readiness. It never triggers a release itself.
+It connects the GitHub repository, guides the required Actions permissions and the npm trusted publisher, and verifies release readiness. It never triggers a release itself.
+
+Publishing uses [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/), so the repository holds no npm token. If a release's publish step fails, fix the cause and run the workflow by hand with `gh workflow run release.yml`.
 
 The release workflow is `.github/workflows/release.yml`. A failed verification or publication step blocks the corresponding release stage and can be reproduced locally with `bun run check`.
