@@ -14,6 +14,7 @@ import {
   presetSelection,
   presets,
   omitFeatures,
+  interactiveSelectionState,
   selectionWarnings,
   type LinterFeatureId,
   type OptionalFeatureId,
@@ -427,7 +428,13 @@ async function promptForFeature(
   feature: FeatureDefinition,
   state: FeaturePromptState,
 ): Promise<void> {
+  const capabilityState = interactiveSelectionState(state.requested)[feature.id];
   if (state.selected.includes(feature.id)) {
+    if (capabilityState?.locked) {
+      stdout.write(
+        `${"  ".repeat(state.depth)}${feature.label} (selected automatically; locked)\n`,
+      );
+    }
     for (const child of featureCatalog.filter(({ parent }) => parent === feature.id)) {
       await promptForFeature(child, { ...state, depth: state.depth + 1 });
     }
@@ -437,16 +444,36 @@ async function promptForFeature(
   if (state.declined.has(feature.id)) return;
   const indent = "  ".repeat(state.depth);
   const suggestion = state.suggested.find(({ id }) => id === feature.id);
+  const incompatibleNote = capabilityState?.incompatible
+    ? " (incompatible with current selection; unavailable)"
+    : "";
   if (suggestion === undefined) {
-    const response = (await state.input.ask(`${indent}Include ${feature.label}? [y/N]: `)).trim();
+    const response = (
+      await state.input.ask(`${indent}Include ${feature.label}?${incompatibleNote} [y/N]: `)
+    ).trim();
     if (!/^y(es)?$/i.test(response)) return;
+    if (capabilityState?.incompatible) {
+      createFeatureSelection([...state.requested, feature.id]);
+    }
   } else if (!(await confirmSuggestion(state.input, feature.label, suggestion, indent))) {
     state.declined.add(feature.id);
     return;
   }
 
+  const previouslySelected = new Set(state.selected);
   state.selected.push(feature.id);
   state.requested.push(feature.id);
+  const updatedState = interactiveSelectionState(state.requested);
+  for (const candidate of featureCatalog) {
+    if (
+      candidate.id !== feature.id &&
+      !previouslySelected.has(candidate.id) &&
+      updatedState[candidate.id]?.locked
+    ) {
+      state.selected.push(candidate.id);
+      stdout.write(`${indent}  ${candidate.label} (selected automatically; locked)\n`);
+    }
+  }
   for (const child of featureCatalog.filter(({ parent }) => parent === feature.id)) {
     await promptForFeature(child, { ...state, depth: state.depth + 1 });
   }

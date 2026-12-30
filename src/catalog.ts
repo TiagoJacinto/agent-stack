@@ -1,4 +1,20 @@
 import type { RatingRecord } from "./ratings.js";
+import {
+  createCapabilityGraph,
+  deriveCapabilitySelection,
+  resolveCapabilities,
+  CapabilityResolutionError,
+  type CapabilityGraph,
+  type CapabilityNode,
+  type CapabilitySelectionState,
+} from "./capability-graph.js";
+
+export { CapabilityResolutionError, resolveCapabilities } from "./capability-graph.js";
+export type {
+  CapabilityGraph,
+  CapabilityNode,
+  CapabilitySelectionState,
+} from "./capability-graph.js";
 
 export const presets = ["minimum", "low", "medium", "high", "maximum"] as const;
 
@@ -16,62 +32,171 @@ export const packageManagerVersions: Readonly<Record<PackageManager, string>> = 
 export const coreFeatures = ["typescript-node-pnpm", "obvious-scripts"] as const;
 
 export const featureCatalog = [
-  { id: "oxfmt", label: "Formatting", parent: null, dependencies: [] },
-  { id: "oxlint", label: "Linting", parent: null, dependencies: [] },
-  { id: "anti-slop", label: "Anti-slop", parent: "oxlint", dependencies: ["oxlint"] },
+  {
+    id: "oxfmt",
+    label: "Formatting",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
+  {
+    id: "oxlint",
+    label: "Linting",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
+  {
+    id: "anti-slop",
+    label: "Anti-slop",
+    scope: "project",
+    parent: "oxlint",
+    dependencies: ["oxlint"],
+    incompatibleWith: [],
+  },
   {
     id: "anti-slop-effect",
     label: "Anti-slop Effect",
+    scope: "project",
     parent: "anti-slop",
     dependencies: ["anti-slop"],
+    incompatibleWith: [],
   },
-  { id: "strict-lint", label: "Strict linting", parent: null, dependencies: ["oxlint"] },
-  { id: "eslint", label: "ESLint", parent: null, dependencies: [] },
-  { id: "ultracite", label: "Ultracite", parent: null, dependencies: [] },
-  { id: "strict-types", label: "Strict types", parent: null, dependencies: [] },
-  { id: "typed-errors", label: "Typed errors", parent: null, dependencies: [] },
-  { id: "vitest", label: "Unit testing", parent: null, dependencies: [] },
+  {
+    id: "strict-lint",
+    label: "Strict linting",
+    scope: "project",
+    parent: null,
+    dependencies: ["oxlint"],
+    incompatibleWith: [],
+  },
+  {
+    id: "eslint",
+    label: "ESLint",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
+  {
+    id: "ultracite",
+    label: "Ultracite",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
+  {
+    id: "strict-types",
+    label: "Strict types",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
+  {
+    id: "typed-errors",
+    label: "Typed errors",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
+  {
+    id: "vitest",
+    label: "Unit testing",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
   {
     id: "property-testing",
     label: "Property-based testing",
+    scope: "project",
     parent: null,
     dependencies: ["vitest"],
+    incompatibleWith: [],
   },
   {
     id: "state-machine-testing",
     label: "State-machine testing",
+    scope: "project",
     parent: null,
     dependencies: ["vitest"],
+    incompatibleWith: [],
   },
   {
     id: "mutation-testing",
     label: "Mutation testing",
+    scope: "project",
     parent: null,
     dependencies: ["vitest"],
+    incompatibleWith: [],
   },
-  { id: "agent-context", label: "Agent context", parent: null, dependencies: [] },
-  { id: "github-actions", label: "GitHub Actions", parent: null, dependencies: [] },
-  { id: "gitleaks", label: "Secret scanning", parent: null, dependencies: ["github-actions"] },
+  {
+    id: "agent-context",
+    label: "Agent context",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
+  {
+    id: "github-actions",
+    label: "GitHub Actions",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
+  {
+    id: "gitleaks",
+    label: "Secret scanning",
+    scope: "project",
+    parent: null,
+    dependencies: ["github-actions"],
+    incompatibleWith: [],
+  },
   {
     id: "dependency-audit",
     label: "Dependency auditing",
+    scope: "project",
     parent: null,
     dependencies: ["github-actions"],
+    incompatibleWith: [],
   },
-  { id: "vite-react", label: "Vite + React", parent: null, dependencies: [] },
+  {
+    id: "vite-react",
+    label: "Vite + React",
+    scope: "project",
+    parent: null,
+    dependencies: [],
+    incompatibleWith: [],
+  },
   {
     id: "react-compiler-babel",
     label: "React Compiler (Babel)",
+    scope: "project",
     parent: "vite-react",
     dependencies: ["vite-react"],
+    incompatibleWith: ["react-compiler-oxc"],
+    choiceGroup: "react-compiler",
   },
   {
     id: "react-compiler-oxc",
     label: "React Compiler (Oxc, experimental)",
+    scope: "project",
     parent: "vite-react",
     dependencies: ["vite-react"],
+    incompatibleWith: ["react-compiler-babel"],
+    choiceGroup: "react-compiler",
   },
-] as const;
+] as const satisfies readonly CapabilityNode[];
+
+export const capabilityGraph: CapabilityGraph = createCapabilityGraph(featureCatalog);
 
 export type OptionalFeatureId = (typeof featureCatalog)[number]["id"];
 export type CoreFeatureId = "typescript-node-pnpm" | "typescript-node-bun" | "obvious-scripts";
@@ -312,30 +437,34 @@ export function resolveFeatures(
   requested: readonly OptionalFeatureId[],
   packageManager: PackageManager = "pnpm",
 ): readonly FeatureId[] {
-  if (requested.includes("react-compiler-babel") && requested.includes("react-compiler-oxc")) {
-    throw new Error("React Compiler integrations are mutually exclusive. Select only one backend.");
+  let resolution;
+  try {
+    resolution = resolveCapabilities(capabilityGraph, requested);
+  } catch (error) {
+    if (error instanceof CapabilityResolutionError) {
+      if (error.message.startsWith("Unknown capability")) {
+        const id = requested.find((candidate) => !capabilityGraph.byId.has(candidate));
+        throw new Error(`Unknown feature: ${id ?? "unknown"}`);
+      }
+      if (error.message.includes('choiceGroup "react-compiler"')) {
+        throw new CapabilityResolutionError(
+          `${error.message} React Compiler integrations are mutually exclusive. Select only one backend.`,
+        );
+      }
+    }
+    throw error;
   }
 
-  const selected = new Set<OptionalFeatureId>();
-
-  const include = (id: OptionalFeatureId): void => {
-    if (selected.has(id)) return;
-    const feature = featureCatalog.find((candidate) => candidate.id === id);
-    if (feature === undefined) {
-      throw new Error(`Unknown feature: ${id}`);
-    }
-    for (const dependency of feature.dependencies) include(dependency);
-    selected.add(id);
-  };
-
-  for (const id of requested) include(id);
-
   const corePackageManager = `typescript-node-${packageManager}` as CoreFeatureId;
-  return [
-    corePackageManager,
-    "obvious-scripts",
-    ...featureCatalog.flatMap(({ id }) => (selected.has(id) ? [id] : [])),
-  ];
+  return [corePackageManager, "obvious-scripts", ...(resolution.resolved as OptionalFeatureId[])];
+}
+
+export function interactiveSelectionState(
+  requested: readonly OptionalFeatureId[],
+): Readonly<Record<OptionalFeatureId, CapabilitySelectionState>> {
+  return deriveCapabilitySelection(capabilityGraph, requested) as Readonly<
+    Record<OptionalFeatureId, CapabilitySelectionState>
+  >;
 }
 
 function unique(features: readonly OptionalFeatureId[]): readonly OptionalFeatureId[] {
