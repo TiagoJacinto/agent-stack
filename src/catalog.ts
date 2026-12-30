@@ -441,12 +441,16 @@ export function resolveFeatures(
   try {
     resolution = resolveCapabilities(capabilityGraph, requested);
   } catch (error) {
-    if (
-      error instanceof CapabilityResolutionError &&
-      error.message.startsWith("Unknown capability")
-    ) {
-      const id = requested.find((candidate) => !capabilityGraph.byId.has(candidate));
-      throw new Error(`Unknown feature: ${id ?? "unknown"}`);
+    if (error instanceof CapabilityResolutionError) {
+      if (error.message.startsWith("Unknown capability")) {
+        const id = requested.find((candidate) => !capabilityGraph.byId.has(candidate));
+        throw new Error(`Unknown feature: ${id ?? "unknown"}`);
+      }
+      if (error.message.includes('choiceGroup "react-compiler"')) {
+        throw new CapabilityResolutionError(
+          `${error.message} React Compiler integrations are mutually exclusive. Select only one backend.`,
+        );
+      }
     }
     throw error;
   }
