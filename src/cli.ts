@@ -14,6 +14,7 @@ import {
   presetSelection,
   presets,
   omitFeatures,
+  interactiveSelectionState,
   selectionWarnings,
   type LinterFeatureId,
   type OptionalFeatureId,
@@ -427,7 +428,13 @@ async function promptForFeature(
   feature: FeatureDefinition,
   state: FeaturePromptState,
 ): Promise<void> {
+  const capabilityState = interactiveSelectionState(state.requested)[feature.id];
   if (state.selected.includes(feature.id)) {
+    if (capabilityState?.locked) {
+      stdout.write(
+        `${"  ".repeat(state.depth)}${feature.label} (selected automatically; locked)\n`,
+      );
+    }
     for (const child of featureCatalog.filter(({ parent }) => parent === feature.id)) {
       await promptForFeature(child, { ...state, depth: state.depth + 1 });
     }
