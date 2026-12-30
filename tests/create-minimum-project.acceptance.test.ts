@@ -321,6 +321,47 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
               label: "React Compiler (Oxc, experimental)",
               parent: "vite-react",
             },
+            {
+              feature: "control-plane-template",
+              label: "Control-plane template",
+              parent: "",
+            },
+            {
+              feature: "control-plane-overview",
+              label: "Overview",
+              parent: "control-plane-template",
+            },
+            {
+              feature: "control-plane-health",
+              label: "Health",
+              parent: "control-plane-template",
+            },
+            {
+              feature: "control-plane-configuration",
+              label: "Configuration",
+              parent: "control-plane-template",
+            },
+            {
+              feature: "control-plane-operations",
+              label: "Operations",
+              parent: "control-plane-template",
+            },
+            {
+              feature: "control-plane-diagnostics",
+              label: "Diagnostics",
+              parent: "control-plane-template",
+            },
+            {
+              feature: "control-plane-self-test",
+              label: "Self-test",
+              parent: "control-plane-template",
+            },
+            { feature: "tailwind", label: "Tailwind", parent: "" },
+            { feature: "radix-ui", label: "Radix UI", parent: "" },
+            { feature: "shadcn-ui", label: "shadcn/ui", parent: "" },
+            { feature: "playwright", label: "Playwright", parent: "" },
+            { feature: "testing-library", label: "Testing Library", parent: "" },
+            { feature: "axe-checks", label: "axe accessibility checks", parent: "" },
           ]);
         },
       );
@@ -400,6 +441,36 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
             feature: "react-compiler-oxc",
             label: "React Compiler (Oxc, experimental)",
             parent: "vite-react",
+          },
+          {
+            feature: "control-plane-overview",
+            label: "Overview",
+            parent: "control-plane-template",
+          },
+          {
+            feature: "control-plane-health",
+            label: "Health",
+            parent: "control-plane-template",
+          },
+          {
+            feature: "control-plane-configuration",
+            label: "Configuration",
+            parent: "control-plane-template",
+          },
+          {
+            feature: "control-plane-operations",
+            label: "Operations",
+            parent: "control-plane-template",
+          },
+          {
+            feature: "control-plane-diagnostics",
+            label: "Diagnostics",
+            parent: "control-plane-template",
+          },
+          {
+            feature: "control-plane-self-test",
+            label: "Self-test",
+            parent: "control-plane-template",
           },
         ]);
       });

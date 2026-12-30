@@ -96,7 +96,7 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
         "I create a project with {string} and decline all optional features",
         async (_context, args: string) => {
           project = join(workspace, "test-agent-stack");
-          const answers = `${"n\n".repeat(20)}`;
+          const answers = `${"n\n".repeat(30)}`;
           result = await runCli(argumentsFrom(args), workspace, answers);
         },
       );
@@ -128,7 +128,7 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
       "I create a project with {string}, enter {string} as its name, and decline the remaining optional features",
       async (_context, args: string, name: string) => {
         project = join(workspace, name);
-        result = await runCli(argumentsFrom(args), workspace, `${name}\n${"n\n".repeat(20)}`);
+        result = await runCli(argumentsFrom(args), workspace, `${name}\n${"n\n".repeat(30)}`);
       },
     );
     Then("the command asks for the project name", () => {

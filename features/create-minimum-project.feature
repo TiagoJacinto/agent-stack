@@ -88,6 +88,19 @@ Feature: Create an agent stack project
       | vite-react       | Vite + React        |           |
       | react-compiler-babel | React Compiler (Babel) | vite-react |
       | react-compiler-oxc | React Compiler (Oxc, experimental) | vite-react |
+      | control-plane-template | Control-plane template |       |
+      | control-plane-overview | Overview            | control-plane-template |
+      | control-plane-health | Health              | control-plane-template |
+      | control-plane-configuration | Configuration       | control-plane-template |
+      | control-plane-operations | Operations          | control-plane-template |
+      | control-plane-diagnostics | Diagnostics         | control-plane-template |
+      | control-plane-self-test | Self-test           | control-plane-template |
+      | tailwind         | Tailwind            |           |
+      | radix-ui         | Radix UI            |           |
+      | shadcn-ui        | shadcn/ui           |           |
+      | playwright       | Playwright          |           |
+      | testing-library  | Testing Library     |           |
+      | axe-checks       | axe accessibility checks |           |
     When I select these features:
       | feature  |
       | oxfmt    |
