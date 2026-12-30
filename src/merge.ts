@@ -1,5 +1,6 @@
 import type { Node, ObjectExpression } from "@babel/types";
 import { subset, validRange } from "semver";
+import { appendResolutionHistory, normalizeManifest, type ManifestV2 } from "./manifest.js";
 
 import {
   appendMembers,
@@ -61,6 +62,9 @@ export function reconcileFile(
   }
   if (relativePath === ".agent-stack/manifest.json") {
     return reconciled(mergeManifest(existingContent, generatedContent));
+  }
+  if (relativePath === ".agent-stack/commands.json") {
+    return reconciled(generatedContent);
   }
   if (relativePath === ".agent-stack/progress.json") {
     return reconciled(mergePreservingExisting(existingContent, generatedContent));
@@ -317,33 +321,31 @@ export function mergePackageJson(
 }
 
 function mergeManifest(existingContent: string, generatedContent: string): string {
-  const existing = parseJsonObject(".agent-stack/manifest.json", existingContent);
-  const generated = parseJsonObject(".agent-stack/manifest.json", generatedContent);
-  const merged: JsonObject = { ...generated, ...existing };
-  merged.features = uniqueJsonValues([
-    ...asJsonArray(generated.features),
-    ...asJsonArray(existing.features),
-  ]);
-
-  if (isJsonObject(generated.selection) && isJsonObject(existing.selection)) {
-    const selection: JsonObject = { ...generated.selection, ...existing.selection };
-    selection.resolved = uniqueJsonValues([
-      ...asJsonArray(generated.selection.resolved),
-      ...asJsonArray(existing.selection.resolved),
-    ]);
-    merged.selection = selection;
-  }
-
-  if (existing.preset === undefined && generated.preset !== undefined) {
-    merged.preset = generated.preset;
-  }
-
-  // The generated rating record already includes what the existing one keeps.
-  for (const key of ["ratings", "suggestions"]) {
-    const value = generated[key];
-    if (value !== undefined) merged[key] = value;
-  }
-
+  const existing = normalizeManifest(
+    parseJsonObject(".agent-stack/manifest.json", existingContent),
+  );
+  const generated = normalizeManifest(
+    parseJsonObject(".agent-stack/manifest.json", generatedContent),
+  );
+  const generatedSnapshot = generated.resolutionHistory.at(-1);
+  const history =
+    generatedSnapshot === undefined
+      ? existing.resolutionHistory
+      : appendResolutionHistory(existing.resolutionHistory, generatedSnapshot);
+  const merged: ManifestV2 = {
+    ...generated,
+    managedFiles: { ...existing.managedFiles, ...generated.managedFiles },
+    ...(existing.initialPreset !== undefined && generated.initialPreset === undefined
+      ? { initialPreset: existing.initialPreset }
+      : {}),
+    resolutionHistory: history,
+    ...(generated.ratings === undefined && existing.ratings !== undefined
+      ? { ratings: existing.ratings }
+      : {}),
+    ...(generated.suggestions === undefined && existing.suggestions !== undefined
+      ? { suggestions: existing.suggestions }
+      : {}),
+  };
   return `${JSON.stringify(merged, null, 2)}\n`;
 }
 
@@ -1377,10 +1379,6 @@ function uniqueJsonValues(values: readonly JsonValue[]): JsonValue[] {
     result.push(value);
   }
   return result;
-}
-
-function asJsonArray(value: JsonValue | undefined): JsonValue[] {
-  return Array.isArray(value) ? value : [];
 }
 
 function isJsonObject(value: unknown): value is JsonObject {

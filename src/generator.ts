@@ -32,6 +32,7 @@ import {
   type RatingRecord,
 } from "./ratings.js";
 import { missingChecks } from "./scripts.js";
+import { normalizeManifest } from "./manifest.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -107,7 +108,13 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     { present: present.scripts, earlier, selection, recorded },
     projectScripts(whole, tests),
   );
-  const files = projectFiles(projectName, selection, { examples: false, whole, scripts, rating });
+  const files = projectFiles(projectName, selection, {
+    examples: false,
+    whole,
+    scripts,
+    rating,
+    operation: "merge",
+  });
   // A workflow from an earlier command gains the new step, and nothing else.
   const command = packageScriptCommand(packageManager, "mutation");
   const addsMutationStep =
@@ -207,12 +214,13 @@ async function readInstalled(directory: string): Promise<Installed | undefined> 
   await assertSafeDestination(directory, manifestPath, path);
   const content = await readExistingFile(path);
   if (content === undefined) return undefined;
-  const manifest = parseJsonObject(manifestPath, content);
-  const features = Array.isArray(manifest.features) ? manifest.features : [];
+  const rawManifest = parseJsonObject(manifestPath, content);
+  const manifest = normalizeManifest(rawManifest);
+  const features = manifest.features;
   return {
     features: features.filter(isFeatureId),
     packageManager: manifest.packageManager === "bun" ? "bun" : "pnpm",
-    rating: readRatingRecord(manifest),
+    rating: readRatingRecord(rawManifest),
   };
 }
 
