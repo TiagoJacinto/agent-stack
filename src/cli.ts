@@ -452,6 +452,9 @@ async function promptForFeature(
       await state.input.ask(`${indent}Include ${feature.label}?${incompatibleNote} [y/N]: `)
     ).trim();
     if (!/^y(es)?$/i.test(response)) return;
+    if (capabilityState?.incompatible) {
+      createFeatureSelection([...state.requested, feature.id]);
+    }
   } else if (!(await confirmSuggestion(state.input, feature.label, suggestion, indent))) {
     state.declined.add(feature.id);
     return;

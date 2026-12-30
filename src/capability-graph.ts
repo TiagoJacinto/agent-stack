@@ -104,7 +104,9 @@ export function deriveCapabilitySelection(
       const isLocked = locked.has(node.id);
       const incompatible = isSelected
         ? !baseValid && conflictsWithAny(graph, node.id, [...selected])
-        : !canAddCandidate(graph, uniqueRequested, node.id);
+        : baseValid
+          ? !canAddCandidate(graph, uniqueRequested, node.id)
+          : candidateClosureConflicts(graph, node.id, selected);
       return [
         node.id,
         {
@@ -258,6 +260,23 @@ function canAddCandidate(
   } catch (error) {
     if (error instanceof CapabilityResolutionError) {
       return false;
+    }
+    throw error;
+  }
+}
+
+function candidateClosureConflicts(
+  graph: CapabilityGraph,
+  candidateId: string,
+  selected: ReadonlySet<string>,
+): boolean {
+  try {
+    const { resolvedIds } = collectClosure(graph, [candidateId]);
+    const selectedList = [...selected];
+    return [...resolvedIds].some((id) => conflictsWithAny(graph, id, selectedList));
+  } catch (error) {
+    if (error instanceof CapabilityResolutionError) {
+      return true;
     }
     throw error;
   }

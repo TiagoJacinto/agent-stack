@@ -213,6 +213,7 @@ describe("capability graph resolution", () => {
     });
 
     expect(deriveCapabilitySelection(graph, ["babel", "oxc"])).toMatchObject({
+      base: { selected: false, locked: false, incompatible: false, disabled: false },
       babel: { selected: true, locked: false, incompatible: true, disabled: true },
       oxc: { selected: true, locked: false, incompatible: true, disabled: true },
     });
