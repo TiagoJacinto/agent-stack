@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createFeatureSelection } from "../src/catalog.js";
+import { createFeatureSelection, minimumSelection } from "../src/catalog.js";
 import {
   appendResolutionHistory,
   createManifest,
@@ -110,10 +110,19 @@ describe("manifest v2", () => {
       },
       ["ultracite"],
     );
-    expect(selection.requested).toContain("oxlint");
+    expect(selection.requested).toEqual(["ultracite"]);
     expect(selection.features).toContain("oxlint");
     const manifest = createManifest(selection as ReturnType<typeof createFeatureSelection>);
     expect(manifest.selection.dependencies.oxlint).toEqual({ requiredBy: ["ultracite"] });
+  });
+
+  it("preserves graph dependency reasons for Minimum and explicit ultracite+oxlint", () => {
+    const minimumManifest = createManifest(minimumSelection);
+    expect(minimumManifest.selection.dependencies.oxlint).toEqual({ requiredBy: ["anti-slop"] });
+
+    const explicitManifest = createManifest(createFeatureSelection(["ultracite", "oxlint"]));
+    expect(explicitManifest.selection.requested).toEqual(["ultracite", "oxlint"]);
+    expect(explicitManifest.selection.dependencies).not.toHaveProperty("oxlint");
   });
 
   it("migrates a v1 no-op merge once and keeps the second merge idempotent", async () => {

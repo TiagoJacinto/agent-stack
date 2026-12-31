@@ -70,7 +70,12 @@ export function resolutionSnapshot(
   const dependencies = Object.fromEntries(
     Object.entries(graphResolution.dependencies).map(([id, reason]) => [id, reason]),
   );
-  if (selection.requested.includes("ultracite") && selection.features.includes("oxlint")) {
+  if (
+    selection.requested.includes("ultracite") &&
+    selection.features.includes("oxlint") &&
+    !selection.requested.includes("oxlint") &&
+    dependencies.oxlint === undefined
+  ) {
     dependencies.oxlint = { requiredBy: ["ultracite"] };
   }
   return {

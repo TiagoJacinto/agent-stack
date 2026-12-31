@@ -286,7 +286,7 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
         "the feature manifest records Ultracite as requested and Oxlint as resolved",
         async () => {
           const value = await manifest();
-          expect(value.selection?.requested).toEqual(["ultracite", "oxlint"]);
+          expect(value.selection?.requested).toEqual(["ultracite"]);
           expect(value.selection?.resolved).toContain("oxlint");
         },
       );

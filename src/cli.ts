@@ -267,7 +267,7 @@ export function selectNonInteractive(
   const selection = createFeatureSelection(requested, packageManager);
   if (requested.includes("ultracite") && !hasSelectedLinter(requested)) {
     const withDefaultBackend = createFeatureSelection([...requested, "oxlint"], packageManager);
-    return withDefaultBackend;
+    return { ...withDefaultBackend, requested: selection.requested };
   }
   return selection;
 }
