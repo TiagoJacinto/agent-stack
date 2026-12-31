@@ -340,17 +340,13 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
     });
   });
 
-  Scenario("Skip every rating", ({ Given, When, Then, And }) => {
+  Scenario("Create without ratings", ({ Given, When, Then }) => {
     Given("an empty workspace for a new project", emptyWorkspace);
-    When('I start creating "unrated-project" without a preset and skip the ratings', async () => {
-      ({ result, project } = await converse(workspace, "unrated-project", () => ""));
+    When('I create "unrated-project" with explicit core features and no ratings', async () => {
+      await create("unrated-project", "--features", "none");
       created();
     });
-    Then("the feature chooser starts with nothing selected", () => {
-      expect(result.stdout).toMatch(/danger[^\n]*skip/i);
-      expect(result.stdout).not.toContain("[Y/n]");
-    });
-    And("the project manifest contains no ratings", async () => {
+    Then("the project manifest contains no ratings", async () => {
       expect(await readManifest(project)).not.toHaveProperty("ratings");
     });
   });

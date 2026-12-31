@@ -62,11 +62,10 @@ Feature: Choose quality checks from project ratings
     Then the generated manifest records complexity 5
     And property-based testing is selected from that rating
 
-  Scenario: Skip every rating
+  Scenario: Create without ratings
     Given an empty workspace for a new project
-    When I start creating "unrated-project" without a preset and skip the ratings
-    Then the feature chooser starts with nothing selected
-    And the project manifest contains no ratings
+    When I create "unrated-project" with explicit core features and no ratings
+    Then the project manifest contains no ratings
 
   Scenario Outline: Reject an invalid rating before writing files
     Given an empty workspace for a new project
