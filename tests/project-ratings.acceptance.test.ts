@@ -395,7 +395,10 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
         );
         const written = await readdir(project, { recursive: true, withFileTypes: true });
         const generatedFiles = written.filter(
-          (entry) => entry.isFile() && !entry.parentPath.includes("node_modules"),
+          (entry) =>
+            entry.isFile() &&
+            !entry.parentPath.includes("node_modules") &&
+            !/^(?:pnpm|bun|package-lock)\.lock(?:\.yaml)?$/.test(entry.name),
         );
         expect(generatedFiles).toHaveLength(paths.length);
       },
