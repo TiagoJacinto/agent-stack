@@ -685,7 +685,7 @@ describe("a preset merge after declining a check", () => {
     const [rating, value, check] = declined;
     const project = await temporaryDirectory();
     await mkdir(join(project, "src"));
-    await writeFile(join(project, "src/index.ts"), "export {}\n");
+    await writeFile(join(project, "src/index.ts"), "export const value = 1;\n");
     await cli(project, `--${rating}`, value, "--without", check, "--package-manager", "bun");
     await cli(project, "--preset", preset, "--package-manager", "bun");
 
