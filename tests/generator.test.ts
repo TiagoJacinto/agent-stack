@@ -2618,6 +2618,19 @@ describe("every ordered pair of features", () => {
     "vite-react": { tool: "Vite", command: /^vite build$/ },
     "react-compiler-babel": { tool: "Vite", command: /^vite build$/ },
     "react-compiler-oxc": { tool: "Vite", command: /^vite build$/ },
+    "control-plane-template": { tool: "Vite", command: /^vite build$/ },
+    "control-plane-overview": { tool: "Vite", command: /^vite build$/ },
+    "control-plane-health": { tool: "Vite", command: /^vite build$/ },
+    "control-plane-configuration": { tool: "Vite", command: /^vite build$/ },
+    "control-plane-operations": { tool: "Vite", command: /^vite build$/ },
+    "control-plane-diagnostics": { tool: "Vite", command: /^vite build$/ },
+    "control-plane-self-test": { tool: "Vite", command: /^vite build$/ },
+    tailwind: null,
+    "radix-ui": null,
+    "shadcn-ui": null,
+    playwright: null,
+    "testing-library": null,
+    "axe-checks": null,
   };
   const features = featureCatalog.map(({ id }) => id);
   // Like the command line, which gives Ultracite a linter.
