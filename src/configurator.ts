@@ -152,7 +152,9 @@ export async function runConfigurator(options: ConfiguratorOptions): Promise<Con
               featureCatalog.some((feature) => feature.id === id),
             ),
         ];
-        const reviewFeatures = createFeatureSelection(reviewRequested, packageManager).features;
+        const reviewFeatures = preset
+          ? presetSelection(preset, packageManager).features
+          : createFeatureSelection(reviewRequested, packageManager).features;
         text(frame, 0, 3, "Enter create/merge  Esc back");
         text(
           frame,
