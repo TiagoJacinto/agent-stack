@@ -322,6 +322,11 @@ describe("rating options", () => {
 const manifestPath = ".agent-stack/manifest.json";
 
 async function cli(project: string, ...args: readonly string[]) {
+  await mkdir(join(project, "tests"), { recursive: true });
+  await writeFile(
+    join(project, "tests/rating-smoke.test.ts"),
+    "import { expect, test } from 'vitest';\ntest('fixture', () => expect(true).toBe(true));\n",
+  );
   const packageJsonPath = join(project, "package.json");
   try {
     const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8")) as {
