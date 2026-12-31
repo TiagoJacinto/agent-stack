@@ -1,4 +1,5 @@
 import type { FeatureId, FeatureSelection } from "./catalog.js";
+import { packageScriptCommand } from "./project-template.js";
 
 const routeIds = [
   "control-plane-overview",
@@ -77,7 +78,7 @@ export function controlPlaneDependencies(
     dependencies.clsx = "^2.1.1";
     dependencies["tailwind-merge"] = "^3.3.0";
   }
-  if (has(selection, "testing-library")) {
+  if (has(selection, "testing-library") && has(selection, "control-plane-template")) {
     dependencies.vitest = "^4.1.0";
     dependencies["@testing-library/jest-dom"] = "^6.6.3";
     dependencies["@testing-library/react"] = "^16.3.0";
@@ -110,7 +111,7 @@ export function controlPlaneTestFiles(
   selection: FeatureSelection,
 ): Readonly<Record<string, string>> {
   const files: Record<string, string> = {};
-  if (has(selection, "testing-library")) {
+  if (has(selection, "testing-library") && has(selection, "control-plane-template")) {
     files["tests/component.test.tsx"] = text`
       // @vitest-environment jsdom
       import { render, screen } from "@testing-library/react";
@@ -149,13 +150,14 @@ export function controlPlaneTestFiles(
         testDir: "./tests/e2e",
         use: { baseURL: "http://127.0.0.1:4173" },
         webServer: {
-          command: "${selection.packageManager} build && ${selection.packageManager} preview --host 127.0.0.1 --port 4173",
+          command: "${packageScriptCommand(selection.packageManager, "build")} && ${packageScriptCommand(selection.packageManager, "preview")} --host 127.0.0.1 --port 4173",
           port: 4173,
           reuseExistingServer: true,
         },
       });
     `;
-    files["tests/e2e/smoke.spec.ts"] = text`
+    if (has(selection, "control-plane-template"))
+      files["tests/e2e/smoke.spec.ts"] = text`
       import { expect, test } from "@playwright/test";
 
       test("opens the generated control plane", async ({ page }) => {
@@ -336,7 +338,7 @@ export const writeConfiguration = async (
   if (!validation.valid || validation.value === undefined) return validation;
   const target = configPath(root);
   const temporary = target + ".tmp-" + process.pid;
-  await writeFile(temporary, JSON.stringify(validation.value, null, 2) + "\\n", "utf8");
+  await writeFile(temporary, JSON.stringify(validation.value, null, 2) + "\n", "utf8");
   await rename(temporary, target);
   return validation;
 };
@@ -518,6 +520,7 @@ function configurationFile(): string {
   return text`
 import type { RouteDefinition } from "../contracts.js";
 import { readConfiguration } from "../adapters/reference.js";
+import { useEffect, useState } from "react";
 export const configurationRoute: RouteDefinition = {
   id: "configuration",
   label: "Configuration",
@@ -526,14 +529,20 @@ export const configurationRoute: RouteDefinition = {
     observedAt: "1970-01-01T00:00:00.000Z",
     message: "Configuration source: file",
   }),
-  render: () => (
-    <section>
-      <h2>Configuration</h2>
-      <p>Source: file</p>
-      <p>Reload applies validated values.</p>
-      <pre>{JSON.stringify(readConfiguration(), null, 2)}</pre>
-    </section>
-  ),
+  render: () => {
+    const [configuration, setConfiguration] = useState<unknown>(null);
+    useEffect(() => {
+      void readConfiguration().then(setConfiguration);
+    }, []);
+    return (
+      <section>
+        <h2>Configuration</h2>
+        <p>Source: file</p>
+        <p>Reload applies validated values.</p>
+        <pre>{JSON.stringify(configuration, null, 2)}</pre>
+      </section>
+    );
+  },
 };
   `;
 }
@@ -613,7 +622,7 @@ export const runSmoke = (arguments_: readonly string[]): number => {
       simulateFailure: rest.includes("--simulate-failure"),
     });
     process.stdout.write(JSON.stringify(result) + "\\n");
-    return result.status === "degraded" ? 0 : 0;
+    return result.status === "degraded" ? 1 : 0;
   }
   if (command === "self-test") {
     if (rest.some((name) => name !== "--simulate-failure")) return 2;
