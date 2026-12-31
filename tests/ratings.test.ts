@@ -686,8 +686,8 @@ describe("a preset merge after declining a check", () => {
     const project = await temporaryDirectory();
     await mkdir(join(project, "src"));
     await writeFile(join(project, "src/index.ts"), "export {}\n");
-    await cli(project, `--${rating}`, value, "--without", check);
-    await cli(project, "--preset", preset);
+    await cli(project, `--${rating}`, value, "--without", check, "--package-manager", "bun");
+    await cli(project, "--preset", preset, "--package-manager", "bun");
 
     const manifest = JSON.parse(await read(project, manifestPath));
     const accepted = manifest.features.includes(check);
