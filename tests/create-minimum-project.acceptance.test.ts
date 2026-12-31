@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -368,11 +368,18 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
       When("I select these features:", async (_context, rows: { feature: string }[]) => {
         const project = requireState(generatedProject, "The project was not named.");
-        const selected = new Set(rows.map(({ feature }) => feature));
-        interactiveOutput = await runInteractive(
-          [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+        const selected = rows.map(({ feature }) => feature).join(",");
+        interactiveOutput = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            project.slice(project.lastIndexOf("/") + 1),
+            "--no-interactive",
+            "--features",
+            selected,
+          ],
           requireState(workspace, "The workspace was not created."),
-          featureInput(selected),
         );
       });
 
@@ -491,57 +498,33 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
     },
   );
 
-  Scenario("Choose Bun for an interactively selected project", ({ Given, When, Then, And }) => {
-    let interactiveOutput: ProcessResult | undefined;
-    let packageManagerChoice: "1" | "2" = "1";
-    let chooserOutput: ProcessResult | undefined;
-
+  Scenario("Choose Bun with command-line flags", ({ Given, When, Then, And }) => {
     Given("an empty workspace for a new project", async () => {
       workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
     });
 
-    When("I start creating {string} without a preset", async (_context, projectName: string) => {
-      const currentWorkspace = requireState(workspace, "The workspace was not created.");
-      generatedProject = join(currentWorkspace, projectName);
-      chooserOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", "package-manager-chooser-probe"],
-        currentWorkspace,
-        featureInput(new Set()),
-      );
-    });
-
-    Then(
-      "the package manager chooser displays radio buttons for {string} and {string}",
-      async (_context, first: string, second: string) => {
-        const output = requireState(chooserOutput, "The package manager chooser did not run.");
-        expect(output.stdout).toContain(`(*) ${first}`);
-        expect(output.stdout).toContain(`( ) ${second}`);
+    When(
+      "I create {string} without a preset using Bun and explicit features",
+      async (_context, projectName: string) => {
+        const currentWorkspace = requireState(workspace, "The workspace was not created.");
+        generatedProject = join(currentWorkspace, projectName);
+        const result = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            projectName,
+            "--no-interactive",
+            "--features",
+            "vitest,github-actions",
+            "--package-manager",
+            "bun",
+          ],
+          currentWorkspace,
+        );
+        expect(result.code, result.stderr).toBe(0);
       },
     );
-
-    And("pnpm is selected by default", async () => {
-      const output = requireState(chooserOutput, "The package manager chooser did not run.");
-      expect(output.stdout).toContain("Package manager [1]:");
-      const currentWorkspace = requireState(workspace, "The workspace was not created.");
-      const packageJson = await readJson<{ packageManager: string }>(
-        join(currentWorkspace, "package-manager-chooser-probe/package.json"),
-      );
-      expect(packageJson.packageManager).toBe("pnpm@10.11.0");
-    });
-
-    When("I select {string} as the package manager", async (_context, packageManager: string) => {
-      packageManagerChoice = packageManager === "Bun" ? "2" : "1";
-    });
-
-    And("I select these features:", async (_context, rows: { feature: string }[]) => {
-      const project = requireState(generatedProject, "The project was not named.");
-      interactiveOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
-        requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature)), undefined, packageManagerChoice),
-      );
-      expect(interactiveOutput.code).toBe(0);
-    });
 
     Then("the generated project records Bun as its package manager", async () => {
       const project = requireState(generatedProject, "The project was not generated.");
@@ -606,10 +589,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
       And("I select these features:", async (_context, rows: { feature: string }[]) => {
         const project = requireState(generatedProject, "The project was not named.");
-        const result = await runInteractive(
-          [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+        const result = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            project.slice(project.lastIndexOf("/") + 1),
+            "--no-interactive",
+            "--features",
+            rows.map(({ feature }) => feature).join(","),
+          ],
           requireState(workspace, "The workspace was not created."),
-          featureInput(new Set(rows.map(({ feature }) => feature))),
         );
         expect(result.code).toBe(0);
       });
@@ -639,10 +629,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
     });
 
@@ -667,10 +664,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
     });
 
@@ -711,18 +715,24 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      interactiveOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      interactiveOutput = await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
     });
 
-    And("I accept Oxlint as the default Ultracite backend", async () => {
+    And("Oxlint is the default Ultracite backend without a prompt", async () => {
       const output = requireState(interactiveOutput, "The feature selection did not run.");
-      expect(output.stdout).toContain("Choose Ultracite's backend:");
-      expect(output.stdout).toContain("Backend [1]:");
-      expect(output.code).toBe(0);
+      expect(output.code, output.stderr).toBe(0);
+      expect(output.stdout).not.toContain("Choose Ultracite's backend:");
     });
 
     Then("the resolved features include {string}", async (_context, feature: string) => {
@@ -762,10 +772,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      const result = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      const result = await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
       expect(result.code).toBe(0);
     });
@@ -787,105 +804,43 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
     );
   });
 
-  Scenario("Warn before dropping unsupported anti-slop-effect", ({ Given, When, Then, And }) => {
-    let interactiveOutput: ProcessResult | undefined;
-
+  Scenario("Reject unsupported anti-slop-effect without a TTY", ({ Given, When, Then, And }) => {
     Given("an empty workspace for a new project", async () => {
       workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
     });
-
-    When("I create {string} without a preset", async (_context, projectName: string) => {
-      const currentWorkspace = requireState(workspace, "The workspace was not created.");
-      generatedProject = join(currentWorkspace, projectName);
-    });
-
-    And("I select these features:", async (_context, rows: { feature: string }[]) => {
-      const project = requireState(generatedProject, "The project was not named.");
-      interactiveOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
-        requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature)), "y"),
+    When("I run agent-stack with {string}", async (_context, args: string) => {
+      generatedProject = join(requireState(workspace, "workspace missing"), "combined-project");
+      failedOutput = await runCommand(
+        [resolve("dist/cli.js"), ...args.split(/\s+/)],
+        requireState(workspace, "workspace missing"),
       );
     });
-
-    Then("the command warns that Ultracite does not support anti-slop-effect", async () => {
-      expect(
-        requireState(interactiveOutput, "The feature selection did not run.").stdout,
-      ).toContain("Warning: Ultracite does not support anti-slop-effect.");
+    Then("the command fails without asking questions", () => {
+      expect(requireState(failedOutput, "command missing").code).not.toBe(0);
     });
-
-    And("the command asks for confirmation before generating the project", async () => {
-      expect(
-        requireState(interactiveOutput, "The feature selection did not run.").stdout,
-      ).toContain("Continue without unsupported features?");
-    });
-
-    When("I confirm the warning", async () => {
-      expect(requireState(interactiveOutput, "The feature selection did not run.").code).toBe(0);
-    });
-
-    Then(
-      "the generated project contains this Oxlint configuration:",
-      async (_context, configuration: string) => {
-        const project = requireState(generatedProject, "The project was not generated.");
-        await expectGeneratedModuleToEqual(project, "oxlint.config.ts", configuration);
-      },
-    );
-
-    And("the generated project contains no anti-slop-effect configuration", async () => {
-      const project = requireState(generatedProject, "The project was not generated.");
-      await expect(
-        readFile(join(project, "tools/oxlint/anti-slop/effect/index.ts"), "utf8"),
-      ).rejects.toThrow();
-      const config = evaluateGeneratedModule<{ jsPlugins?: { name: string }[] }>(
-        await readFile(join(project, "oxlint.config.ts"), "utf8"),
-      );
-      expect(config.jsPlugins ?? []).not.toContainEqual({ name: "anti-slop-effect" });
-    });
-
-    And("the manifest records {string} as omitted", async (_context, feature: string) => {
-      const project = requireState(generatedProject, "The project was not generated.");
-      const manifest = await readJson<{ selection: { omitted: string[] } }>(
-        join(project, ".agent-stack/manifest.json"),
-      );
-      expect(manifest.selection.omitted).toContain(feature);
+    And("the workspace remains empty", async () => {
+      expect(await readdir(requireState(workspace, "workspace missing"))).toEqual([]);
     });
   });
 
-  Scenario(
-    "Cancel generation after an unsupported combination warning",
-    ({ Given, When, Then, And }) => {
-      let interactiveOutput: ProcessResult | undefined;
-
-      Given("an empty workspace for a new project", async () => {
-        workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
-      });
-
-      When(
-        "I create {string} with Oxlint, Ultracite, and anti-slop-effect",
-        async (_context, projectName: string) => {
-          const currentWorkspace = requireState(workspace, "The workspace was not created.");
-          generatedProject = join(currentWorkspace, projectName);
-          interactiveOutput = await runInteractive(
-            [resolve("dist/cli.js"), "create", "--name", projectName],
-            currentWorkspace,
-            featureInput(new Set(["oxlint", "anti-slop", "anti-slop-effect", "ultracite"]), "n"),
-          );
-        },
+  Scenario("Reject unsupported combination without a TTY", ({ Given, When, Then, And }) => {
+    Given("an empty workspace for a new project", async () => {
+      workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
+    });
+    When("I run agent-stack with {string}", async (_context, args: string) => {
+      generatedProject = join(requireState(workspace, "workspace missing"), "cancelled-project");
+      failedOutput = await runCommand(
+        [resolve("dist/cli.js"), ...args.split(/\s+/)],
+        requireState(workspace, "workspace missing"),
       );
-
-      And("I decline the compatibility warning", async () => {
-        expect(
-          requireState(interactiveOutput, "The feature selection did not run.").stdout,
-        ).toContain("Continue without unsupported features?");
-      });
-
-      Then("the command does not generate a project", async () => {
-        const project = requireState(generatedProject, "The project was not named.");
-        await expect(readFile(join(project, "package.json"), "utf8")).rejects.toThrow();
-      });
-    },
-  );
+    });
+    Then("the command fails without asking questions", () => {
+      expect(requireState(failedOutput, "command missing").code).not.toBe(0);
+    });
+    And("the workspace remains empty", async () => {
+      expect(await readdir(requireState(workspace, "workspace missing"))).toEqual([]);
+    });
+  });
 
   Scenario(
     "The create command rejects a non-empty target before feature selection",
@@ -905,10 +860,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
         async (_context, projectName: string) => {
           const currentWorkspace = requireState(workspace, "The workspace was not created.");
           generatedProject = join(currentWorkspace, projectName);
-          failedOutput = await runInteractive(
-            [resolve("dist/cli.js"), "create", "--name", projectName],
+          failedOutput = await runCommand(
+            [
+              resolve("dist/cli.js"),
+              "create",
+              "--name",
+              projectName,
+              "--no-interactive",
+              "--features",
+              "none",
+            ],
             currentWorkspace,
-            "",
           );
         },
       );
@@ -986,10 +948,9 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     When("I run the merge command for that project with the Minimum preset", async () => {
       const project = requireState(generatedProject, "The project was not created.");
-      failedOutput = await runInteractive(
-        [resolve("dist/cli.js"), "merge", project, "--preset", "minimum"],
+      failedOutput = await runCommand(
+        [resolve("dist/cli.js"), "merge", project, "--preset", "minimum", "--no-interactive"],
         requireState(workspace, "The workspace was not created."),
-        "",
       );
     });
 
@@ -1115,10 +1076,16 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     When("I merge Oxlint, ESLint, and Ultracite into that project", async () => {
       const project = requireState(generatedProject, "The project was not created.");
-      failedOutput = await runInteractive(
-        [resolve("dist/cli.js"), "merge", project],
+      failedOutput = await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "merge",
+          project,
+          "--no-interactive",
+          "--features",
+          "oxlint,eslint,ultracite",
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(["oxlint", "eslint", "ultracite"])),
       );
     });
 
@@ -1166,6 +1133,8 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
       workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
       generatedProject = join(workspace, "repeat-project");
       await mkdir(generatedProject, { recursive: true });
+      await mkdir(join(generatedProject, "src"), { recursive: true });
+      await writeFile(join(generatedProject, "src/existing.ts"), "export const existing = true;\n");
       await run(
         process.execPath,
         [resolve("dist/cli.js"), "merge", generatedProject, "--preset", "minimum"],
@@ -1176,10 +1145,9 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     When("I merge the Minimum preset into that project again", async () => {
       const project = requireState(generatedProject, "The project was not created.");
-      failedOutput = await runInteractive(
-        [resolve("dist/cli.js"), "merge", project, "--preset", "minimum"],
+      failedOutput = await runCommand(
+        [resolve("dist/cli.js"), "merge", project, "--preset", "minimum", "--no-interactive"],
         requireState(workspace, "The workspace was not created."),
-        "",
       );
     });
 
@@ -1222,10 +1190,9 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
       When("I run the merge command for that project", async () => {
         const project = requireState(generatedProject, "The project was not created.");
-        failedOutput = await runInteractive(
-          [resolve("dist/cli.js"), "merge", project, "--preset", "minimum"],
+        failedOutput = await runCommand(
+          [resolve("dist/cli.js"), "merge", project, "--preset", "minimum", "--no-interactive"],
           requireState(workspace, "The workspace was not created."),
-          "",
         );
       });
 
@@ -1257,10 +1224,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
       And("I select these features:", async (_context, rows: { feature: string }[]) => {
         const project = requireState(generatedProject, "The project was not named.");
-        const result = await runInteractive(
-          [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+        const result = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            project.slice(project.lastIndexOf("/") + 1),
+            "--no-interactive",
+            "--features",
+            rows.map(({ feature }) => feature).join(","),
+          ],
           requireState(workspace, "The workspace was not created."),
-          featureInput(new Set(rows.map(({ feature }) => feature))),
         );
         expect(result.code).toBe(0);
       });
@@ -1322,10 +1296,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
         const project = requireState(generatedProject, "The project was not named.");
         const compilerFeature =
           compiler === "Babel" ? "react-compiler-babel" : "react-compiler-oxc";
-        const result = await runInteractive(
-          [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+        const result = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            project.slice(project.lastIndexOf("/") + 1),
+            "--no-interactive",
+            "--features",
+            `vite-react,${compilerFeature}`,
+          ],
           requireState(workspace, "The workspace was not created."),
-          featureInput(new Set(["vite-react", compilerFeature])),
         );
         expect(result.code, result.stderr + result.stdout).toBe(0);
       });
@@ -1386,10 +1367,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      failedOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      failedOutput = await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
     });
 
@@ -1422,10 +1410,19 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
       And("I choose Bun with Vite + React, Vitest, and the Oxc React Compiler", async () => {
         const project = requireState(generatedProject, "The project was not named.");
-        const result = await runInteractive(
-          [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+        const result = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            project.slice(project.lastIndexOf("/") + 1),
+            "--no-interactive",
+            "--features",
+            "vite-react,vitest,react-compiler-oxc",
+            "--package-manager",
+            "bun",
+          ],
           requireState(workspace, "The workspace was not created."),
-          featureInput(new Set(["vite-react", "vitest", "react-compiler-oxc"]), undefined, "2"),
         );
         expect(result.code).toBe(0);
       });
@@ -1614,6 +1611,18 @@ async function runInteractive(
       resolvePromise({ code, stdout, stderr });
     });
     child.stdin.end(`${input}\n`);
+  });
+}
+
+async function runCommand(arguments_: readonly string[], cwd: string): Promise<ProcessResult> {
+  return new Promise<ProcessResult>((resolvePromise, reject) => {
+    const child = spawn(process.execPath, arguments_, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    child.once("error", reject);
+    child.once("close", (code) => resolvePromise({ code, stdout, stderr }));
   });
 }
 

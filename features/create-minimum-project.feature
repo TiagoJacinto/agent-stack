@@ -114,16 +114,9 @@ Feature: Create an agent stack project
     And the command does not ask for confirmation
     And installing dependencies and running the custom project checks succeeds
 
-  Scenario: Choose Bun for an interactively selected project
+  Scenario: Choose Bun with command-line flags
     Given an empty workspace for a new project
-    When I start creating "bun-project" without a preset
-    Then the package manager chooser displays radio buttons for "pnpm" and "Bun"
-    And pnpm is selected by default
-    When I select "Bun" as the package manager
-    And I select these features:
-      | feature         |
-      | vitest          |
-      | github-actions  |
+    When I create "bun-project" without a preset using Bun and explicit features
     Then the generated project records Bun as its package manager
     And the generated package.json declares "bun@1.3.14" as its package manager
     And the generated documentation uses Bun commands
@@ -187,7 +180,7 @@ Feature: Create an agent stack project
     And I select these features:
       | feature   |
       | ultracite |
-    And I accept Oxlint as the default Ultracite backend
+    And Oxlint is the default Ultracite backend without a prompt
     Then the resolved features include "ultracite"
     And the resolved features include "oxlint"
     And the generated project contains this Oxlint configuration:
@@ -223,40 +216,26 @@ Feature: Create an agent stack project
       """mjs
       import core from "ultracite/eslint/core";
 
-      export default core;
+      export default [
+        ...core,
+        {
+          files: ["src/**/*.{ts,tsx}"],
+          rules: { "sonarjs/no-empty-test-file": "off" },
+        },
+      ];
       """
 
-  Scenario: Warn before dropping unsupported anti-slop-effect
+  Scenario: Reject unsupported anti-slop-effect without a TTY
     Given an empty workspace for a new project
-    When I create "combined-project" without a preset
-    And I select these features:
-      | feature          |
-      | oxlint           |
-      | anti-slop        |
-      | anti-slop-effect |
-      | ultracite        |
-    Then the command warns that Ultracite does not support anti-slop-effect
-    And the command asks for confirmation before generating the project
-    When I confirm the warning
-    Then the generated project contains this Oxlint configuration:
-      """ts
-      import { defineConfig } from "oxlint";
-      import core from "ultracite/oxlint/core";
-      import antislop from "ultracite/oxlint/anti-slop";
+    When I run agent-stack with "--name combined-project --no-interactive --features oxlint,anti-slop,anti-slop-effect,ultracite"
+    Then the command fails without asking questions
+    And the workspace remains empty
 
-      export default defineConfig({
-        extends: [core, antislop],
-        ignorePatterns: core.ignorePatterns,
-      });
-      """
-    And the generated project contains no anti-slop-effect configuration
-    And the manifest records "anti-slop-effect" as omitted
-
-  Scenario: Cancel generation after an unsupported combination warning
+  Scenario: Reject unsupported combination without a TTY
     Given an empty workspace for a new project
-    When I create "cancelled-project" with Oxlint, Ultracite, and anti-slop-effect
-    And I decline the compatibility warning
-    Then the command does not generate a project
+    When I run agent-stack with "--name cancelled-project --no-interactive --features oxlint,anti-slop,anti-slop-effect,ultracite"
+    Then the command fails without asking questions
+    And the workspace remains empty
 
   Scenario: The create command rejects a non-empty target before feature selection
     Given a workspace containing an existing "existing-project" directory

@@ -24,9 +24,11 @@ Mutation testing runs through the `mutation` script, and in its own GitHub Actio
 ## Current usage
 
 1. Build with `bun run build`.
-2. Run `node dist/cli.js create --name my-project --preset <level>`, where `<level>` is `minimum`, `low`, `medium`, `high`, or `maximum`. Omit `--preset` to choose individual features interactively.
-3. To add capabilities to an existing project, run `node dist/cli.js merge path/to/project --preset minimum` (or omit `--preset` to choose features interactively).
-4. Enter the project directory, install dependencies with its selected package manager, and run its `check` script.
+2. Run `node dist/cli.js create --name my-project --preset <level>`, where `<level>` is `minimum`, `low`, `medium`, `high`, or `maximum`. Interactive create and merge commands open a one-screen `tui` configurator with a dependency-aware checkbox tree, presets, ratings, package-manager selection, and a final review.
+3. To add capabilities to an existing project, run `node dist/cli.js merge path/to/project --preset minimum` (or omit `--preset` to configure individual features).
+4. The command installs dependencies, runs the generated project's `check`, and prints a `Recreate:` command. Non-TTY execution never prompts. Use `--no-interactive` with `--preset`, `--features`, or ratings.
+
+The interactive configurator does not work well in every terminal. An 80×24 `xterm-256color` pseudo-terminal check can pass while a real terminal still draws a broken screen. That failure is not explained by screen size. If the screen looks wrong, press Esc or Ctrl+C and rerun with `--no-interactive` plus `--preset` or `--features`.
 
 ### Create a project with Bun
 
@@ -65,7 +67,7 @@ Rating flags work with `create` and `merge`, with or without `--no-interactive`,
 - `--danger`, `--complexity`, `--vagueness`, `--exposure`: rate the project (see [Project ratings](#project-ratings)).
 - `--without <list>`: decline suggestions, comma-separated. Instruction names take spaces or hyphens.
 
-When `--preset` is omitted, the CLI first lets you choose pnpm or Bun, offers each rating you have not given (all can be skipped), then asks about each top-level optional feature: formatting, linting, strict linting, ESLint, Ultracite, strict types, typed errors, unit testing, property-based testing, state-machine testing, mutation testing, agent context, GitHub Actions, secret scanning, dependency auditing, Vite + React, the control-plane template, Tailwind, Radix UI, shadcn/ui, Playwright, Testing Library, and axe accessibility checks. Selecting Oxlint reveals Anti-slop, selecting Anti-slop reveals Anti-slop Effect, selecting Vite + React reveals the Babel-based and experimental Oxc-based React Compiler integrations, and selecting the control-plane template reveals its routes. Choose at most one React Compiler integration. Type `y` to include a feature. TypeScript, Node.js, the selected package manager, and core scripts are always included. Selecting a feature also selects its dependencies; for example, secret scanning includes GitHub Actions, Anti-slop includes Oxlint, and the control-plane template includes Vite + React.
+When `--preset` is omitted, the `tui` screen starts with the dependency tree. Required rows are locked with the reason they are required. Space toggles optional rows, and dependencies update live. The settings page contains package manager, preset, and separate ratings. The review page shows the exact resolved setup before generation. TypeScript, Node.js, the selected package manager, and core scripts are always included. Selecting a feature also selects its dependencies.
 
 The control-plane and verification capabilities are optional and not part of any preset: `control-plane-template` (Control-plane template, depends on `vite-react`) with optional routes `control-plane-overview` (Overview), `control-plane-health` (Health), `control-plane-configuration` (Configuration), `control-plane-operations` (Operations), `control-plane-diagnostics` (Diagnostics), and `control-plane-self-test` (Self-test), each scoped to `control-plane-template` and depending on it. UI foundations are `tailwind` (Tailwind), `radix-ui` (Radix UI, depends on `tailwind`), and `shadcn-ui` (shadcn/ui, depends on `radix-ui`). Verification tools are `playwright` (Playwright), `testing-library` (Testing Library), and `axe-checks` (axe accessibility checks, depends on `testing-library`). Tailwind, Radix UI, and shadcn/ui are composable with no incompatibilities between them; the only capability incompatibilities are the existing mutually exclusive React Compiler choice group and the Ultracite with Anti-slop Effect warning.
 

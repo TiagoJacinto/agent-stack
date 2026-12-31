@@ -157,27 +157,6 @@ async function includes(project: string, name: string): Promise<boolean> {
   return (await readFile(join(project, "AGENTS.md"), "utf8")).toLowerCase().includes(name);
 }
 
-const promptsIn = (stdout: string): string[] =>
-  [...stdout.matchAll(/[^\n:\]]*\[[^\]\n]*\]: /g)].map(([prompt]) => prompt.trim());
-
-// The CLI reads piped answers in order, so replay until every prompt has the answer chosen for it.
-// This keeps the scenarios independent of where the rating questions appear.
-async function converse(
-  workspace: string,
-  name: string,
-  answer: (prompt: string) => string,
-  attempt = 0,
-  answers: readonly string[] = [],
-): Promise<{ result: Result; project: string }> {
-  const cwd = await mkdtemp(join(workspace, "run-"));
-  const result = await run(["--name", name], cwd, `${answers.join("\n")}\n`);
-  const next = promptsIn(result.stdout).map(answer);
-  if (attempt >= 8 || JSON.stringify(next) === JSON.stringify(answers)) {
-    return { result, project: join(cwd, name) };
-  }
-  return converse(workspace, name, answer, attempt + 1, next);
-}
-
 describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, AfterEachScenario }) => {
   let workspace: string;
   let project: string;
@@ -326,50 +305,27 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
     });
   });
 
-  Scenario("Answer the optional ratings interactively", ({ Given, When, Then, And }) => {
-    const rateComplexity = (prompt: string): string => (/^complexity\b/i.test(prompt) ? "5" : "");
+  Scenario("Configure optional ratings with flags", ({ Given, When, Then, And }) => {
     Given("an empty workspace for a new project", emptyWorkspace);
-    When('I start creating "interactive-ratings" without a preset', async () => {
-      ({ result, project } = await converse(workspace, "interactive-ratings", () => ""));
+    When('I create "interactive-ratings" with complexity 5 and no other ratings', async () => {
+      await create("interactive-ratings", "--complexity", "5");
       created();
     });
-    Then("the command offers the rating questions and lets me skip all of them", async () => {
-      const prompts = promptsIn(result.stdout).join("\n");
-      expect(prompts).toMatch(/danger[^\n]*skip/i);
-      expect(prompts).toMatch(/complexity[^\n]*skip/i);
-      expect(prompts).toMatch(/vagueness[^\n]*skip/i);
-      expect(prompts).toMatch(/exposure[^\n]*skip/i);
-      expect(await readManifest(project)).not.toHaveProperty("ratings");
+    Then("the generated manifest records complexity 5", async () => {
+      expect((await readManifest(project)).ratings).toMatchObject({ complexity: 5 });
     });
-    When("I rate complexity 5 and skip the other ratings", async () => {
-      ({ result, project } = await converse(workspace, "interactive-ratings", rateComplexity));
-      created();
-    });
-    Then('"property-testing" is offered as selected, with its reason', async () => {
-      expect(result.stdout).toMatch(/Include Property-based testing\?[^\n]*\[Y\/n\]/);
-      expect(result.stdout).toContain("complexity 5");
+    And("property-based testing is selected from that rating", async () => {
       expect((await readManifest(project)).features).toContain("property-testing");
-    });
-    And("I can turn it off before the project is generated", async () => {
-      ({ result, project } = await converse(workspace, "interactive-ratings", (prompt) =>
-        prompt.includes("Property-based testing") ? "n" : rateComplexity(prompt),
-      ));
-      created();
-      expect((await readManifest(project)).features).not.toContain("property-testing");
     });
   });
 
-  Scenario("Skip every rating", ({ Given, When, Then, And }) => {
+  Scenario("Create without ratings", ({ Given, When, Then }) => {
     Given("an empty workspace for a new project", emptyWorkspace);
-    When('I start creating "unrated-project" without a preset and skip the ratings', async () => {
-      ({ result, project } = await converse(workspace, "unrated-project", () => ""));
+    When('I create "unrated-project" with explicit core features and no ratings', async () => {
+      await create("unrated-project", "--features", "none");
       created();
     });
-    Then("the feature chooser starts with nothing selected", () => {
-      expect(result.stdout).toMatch(/danger[^\n]*skip/i);
-      expect(result.stdout).not.toContain("[Y/n]");
-    });
-    And("the project manifest contains no ratings", async () => {
+    Then("the project manifest contains no ratings", async () => {
       expect(await readManifest(project)).not.toHaveProperty("ratings");
     });
   });
@@ -438,7 +394,13 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
           expectedFiles,
         );
         const written = await readdir(project, { recursive: true, withFileTypes: true });
-        expect(written.filter((entry) => entry.isFile())).toHaveLength(paths.length);
+        const generatedFiles = written.filter(
+          (entry) =>
+            entry.isFile() &&
+            !entry.parentPath.includes("node_modules") &&
+            !/^(?:pnpm-lock\.yaml|bun\.lock|package-lock\.json)$/.test(entry.name),
+        );
+        expect(generatedFiles).toHaveLength(paths.length);
       },
     );
   });

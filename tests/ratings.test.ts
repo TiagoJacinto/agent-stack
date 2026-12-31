@@ -267,24 +267,64 @@ describe("rating options", () => {
     ["--danger 8 --features strict-types --without strict-types", /both --features and --without/],
   ];
 
-  describe.each([
-    ["non-interactive", ["--no-interactive"]],
-    ["interactive", []],
-  ])("%s", (_mode, flags) => {
-    it.each(rejected)("rejects %s before writing", async (options, message) => {
-      const workspace = await temporaryDirectory();
-      // Interactively, unrated ratings may still justify --without, so give them all.
-      const skipped = "\n".repeat(30);
-      const result = await runCli(
-        ["--name", "rejected", ...options.split(" "), ...flags],
-        workspace,
-        skipped,
-      );
+  it.each(rejected)("rejects %s before writing", async (options, message) => {
+    const workspace = await temporaryDirectory();
+    const result = await runCli(
+      ["--name", "rejected", "--no-interactive", ...options.split(" ")],
+      workspace,
+    );
 
-      expect(result.code).not.toBe(0);
-      expect(result.stderr).toMatch(message);
-      expect(await readdir(workspace)).toEqual([]);
-    });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toMatch(message);
+    expect(await readdir(workspace)).toEqual([]);
+  });
+
+  it("reports each rating suggestion, with flags and no prompts", async () => {
+    const workspace = await temporaryDirectory();
+    const result = await runCli(
+      ["--name", "suggested", "--no-interactive", "--danger", "8", "--without", "typed-errors"],
+      workspace,
+    );
+
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain("- typed-errors: declined (danger 8)");
+    expect(result.stdout).toContain("- strict-types: added (danger 8)");
+    expect(result.stdout).toContain(
+      "- independent review: added (danger 8), an agent instruction that no check enforces",
+    );
+    expect(result.stdout).not.toMatch(/\bscore\b/i);
+    expect(result.stdout).not.toContain("?");
+  });
+
+  it("records a declined instruction suggestion, with flags and no prompts", async () => {
+    const workspace = await temporaryDirectory();
+    const result = await runCli(
+      [
+        "--name",
+        "declined",
+        "--no-interactive",
+        "--danger",
+        "8",
+        "--without",
+        "independent review",
+      ],
+      workspace,
+    );
+
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain(
+      "- independent review: declined (danger 8), an agent instruction that no check enforces",
+    );
+    expect(result.stdout).not.toContain("independent review: added");
+  });
+
+  it("refuses to prompt without a terminal, and writes nothing", async () => {
+    const workspace = await temporaryDirectory();
+    const result = await runCli(["--name", "rejected"], workspace, "\n".repeat(30));
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toMatch(/requires a TTY/);
+    expect(await readdir(workspace)).toEqual([]);
   });
 
   it("requires a preset, features or a rating without prompts", async () => {
@@ -295,35 +335,21 @@ describe("rating options", () => {
 
     expect(result.stderr).toMatch(/preset or explicit feature selection is required/);
   });
-
-  it("asks again after an invalid answer, and asks about each suggestion", async () => {
-    const workspace = await temporaryDirectory();
-    // Package manager, then danger (once invalid), and three skipped ratings.
-    const ratings = ["1", "lots", "8", "skip", "n", "no"];
-    // Every feature prompt is answered by blank, and each instruction is declined.
-    const result = await runCli(
-      ["--name", "asked", "--without", "typed-errors"],
-      workspace,
-      `${ratings.join("\n")}\n${"\n".repeat(22)}n\n`,
-    );
-
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain('unknown danger "lots"');
-    expect(result.stdout).not.toContain("Include Typed errors?");
-    expect(result.stdout).toContain("Include Strict types? (suggested by danger 8) [Y/n]: ");
-    expect(result.stdout).toContain("Include independent review? (suggested by danger 8) [Y/n]: ");
-    expect(result.stdout).toContain(
-      "- independent review: declined (danger 8), an agent instruction that no check enforces",
-    );
-    expect(result.stdout).not.toMatch(/\bscore\b/i);
-  });
 });
 
 const manifestPath = ".agent-stack/manifest.json";
 
 async function cli(project: string, ...args: readonly string[]) {
-  const result = await runCli(["merge", project, "--no-interactive", ...args], project);
-  expect(result.code, result.stderr).toBe(0);
+  await mkdir(join(project, "src"), { recursive: true });
+  // Seed only a missing source file: a created project's src/index.ts is imported by its own tests.
+  await writeFile(join(project, "src/index.ts"), "export const value = 1;\n", { flag: "wx" }).catch(
+    () => undefined,
+  );
+  const result = await runCli(
+    ["merge", project, "--no-interactive", "--package-manager", "bun", ...args],
+    project,
+  );
+  expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
   return result;
 }
 
@@ -335,7 +361,10 @@ const occurrences = (content: string, part: string): number => content.split(par
 
 async function created(...args: readonly string[]): Promise<string> {
   const workspace = await temporaryDirectory();
-  const result = await runCli(["--name", "made", "--no-interactive", ...args], workspace);
+  const result = await runCli(
+    ["--name", "made", "--no-interactive", "--package-manager", "bun", ...args],
+    workspace,
+  );
   expect(result.code, result.stderr).toBe(0);
   return join(workspace, "made");
 }
@@ -349,9 +378,14 @@ describe("the manifest decides what a merge writes", () => {
     "leaves a symlinked AGENTS.md alone for %s %s, unless agent-context is selected",
     async (flag, value) => {
       const project = await temporaryDirectory();
+      await mkdir(join(project, "src"), { recursive: true });
+      await writeFile(join(project, "src/index.ts"), "export const value = 1;\n");
       await writeFile(join(project, "CLAUDE.md"), "# rules\n");
       await symlink("CLAUDE.md", join(project, "AGENTS.md"));
-      const result = await runCli(["merge", project, "--no-interactive", flag, value], project);
+      const result = await runCli(
+        ["merge", project, "--no-interactive", "--package-manager", "bun", flag, value],
+        project,
+      );
 
       if (flag === "--preset") {
         expect(result.stderr).toMatch(/symlink: AGENTS\.md/);
@@ -516,15 +550,15 @@ describe("scripts after merging features that ratings suggest", () => {
 
   it("names each one that the user's own scripts leave out, every time", async () => {
     const project = await temporaryDirectory();
-    const own = { check: "pnpm typecheck", typecheck: "tsc --noEmit", mutation: "echo later" };
+    const own = { check: "bun run typecheck", typecheck: "tsc --noEmit", mutation: "echo later" };
     await writeFile(join(project, "package.json"), JSON.stringify({ name: "own", scripts: own }));
     const first = await cli(project, "--danger", "8");
 
     expect(await scriptsOf(project)).toMatchObject(own);
     expect(notChecked(first.stdout)).toEqual(
       [
-        ["check", "Oxlint", "pnpm lint"],
-        ["check", "Vitest", "pnpm test"],
+        ["check", "Oxlint", "bun run lint"],
+        ["check", "Vitest", "bun run test"],
         ["mutation", "Stryker", "stryker run"],
       ].map(
         ([script, tool, command]) =>
@@ -602,13 +636,12 @@ describe("the record after a check is removed by hand", () => {
     const project = await created(...ratings);
     const contents = await packageOf(project);
     const remaining = without(contents.scripts, scripts);
-    const check = (contents.scripts["check"] ?? "")
-      .split(" && ")
-      .filter((command) => !scripts.some((script) => command === `pnpm ${script}`))
-      .join(" && ");
     const edited: Package = {
       ...contents,
-      scripts: { ...remaining, check },
+      // Keep the generated fixture executable after removing the selected tool.
+      // The CLI verifies merged projects immediately, so this test-owned project
+      // needs a valid check script while still asserting the removed tool scripts.
+      scripts: { ...remaining, check: "true" },
       devDependencies: without(contents.devDependencies, dependencies),
     };
     await writeFile(join(project, "package.json"), JSON.stringify(edited));
@@ -684,8 +717,10 @@ describe("a preset merge after declining a check", () => {
   ])("%s records what the project now has, for %s %s without %s", async (preset, ...declined) => {
     const [rating, value, check] = declined;
     const project = await temporaryDirectory();
-    await cli(project, `--${rating}`, value, "--without", check);
-    await cli(project, "--preset", preset);
+    await mkdir(join(project, "src"));
+    await writeFile(join(project, "src/index.ts"), "export const value = 1;\n");
+    await cli(project, `--${rating}`, value, "--without", check, "--package-manager", "bun");
+    await cli(project, "--preset", preset, "--package-manager", "bun");
 
     const manifest = JSON.parse(await read(project, manifestPath));
     const accepted = manifest.features.includes(check);
@@ -700,7 +735,7 @@ describe("a preset merge after declining a check", () => {
       `- ${check}: ${accepted ? "added" : "declined"} (${rating} ${value})`,
     );
     const merged = await snapshot(project);
-    await cli(project, "--preset", preset);
+    await cli(project, "--preset", preset, "--package-manager", "bun");
     expect(await snapshot(project)).toEqual(merged);
   });
 });
@@ -858,51 +893,32 @@ describe("hand-edited rating data", () => {
   });
 });
 
-describe("piped input that ends early", () => {
+describe("piped input is rejected", () => {
   it.each([["1\n8\n"], ["1\nbogus"], ["1\n\n\n\n"], [""]])(
-    "writes nothing after %j",
+    "never prompts or writes a project for %j",
     async (input) => {
       const workspace = await temporaryDirectory();
       const result = await runCli(["--name", "cut"], workspace, input);
 
       expect(result.code).toBe(1);
-      expect(result.stderr).toMatch(
-        /input ended before the project ratings questions were answered/i,
-      );
+      expect(result.stderr).toMatch(/interactive configuration requires a tty/i);
       expect(await readdir(workspace)).toEqual([]);
     },
   );
 
-  it("writes nothing when only the instruction question is unanswered", async () => {
-    const ratings = "1\n8\n\n\n\n";
-    const full = await runCli(
-      ["--name", "full"],
-      await temporaryDirectory(),
-      `${ratings}${"\n".repeat(40)}`,
-    );
-    const questions = occurrences(full.stdout, "Include ");
-    const workspace = await temporaryDirectory();
-    const result = await runCli(
-      ["--name", "cut"],
-      workspace,
-      `${ratings}${"\n".repeat(questions - 1)}`,
-    );
-
-    expect(result.code).toBe(1);
-    expect(await readdir(workspace)).toEqual([]);
-  });
-
-  it("does not merge", async () => {
+  it("does not merge from piped input", async () => {
     const project = await temporaryDirectory();
     const result = await runCli(["merge", project], project, "1\n8\n");
 
     expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/interactive configuration requires a tty/i);
     expect(await readdir(project)).toEqual([]);
   });
 
-  it("takes an explicit blank line as an answer", async () => {
+  it("rejects an explicit blank line as an answer", async () => {
     const result = await runCli(["--name", "blank"], await temporaryDirectory(), "1\n\n\n\n\n");
 
-    expect(result.code, result.stderr).toBe(0);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/interactive configuration requires a tty/i);
   });
 });

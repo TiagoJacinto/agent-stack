@@ -4,7 +4,13 @@ import * as typescript from "typescript";
 
 const ultraciteCore = { id: "ultracite-core", ignorePatterns: ["node_modules"] };
 const ultraciteAntiSlop = { id: "ultracite-anti-slop" };
-const eslintCore = { id: "eslint-core" };
+// Ultracite's ESLint core is a flat config array that generated configs spread. The stub stays a
+// plain object, with a non-enumerable iterator so spreading it yields the object itself.
+const eslintCore = Object.defineProperty({ id: "eslint-core" }, Symbol.iterator, {
+  value: function* (this: object) {
+    yield this;
+  },
+});
 const customEslint = { id: "custom-eslint" };
 
 export const generatedConfigModules: Readonly<Record<string, unknown>> = {
