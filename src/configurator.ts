@@ -143,7 +143,7 @@ export async function runConfigurator(options: ConfiguratorOptions): Promise<Con
           text(frame, 0, 5 + index, `${marker} ${row}: ${value}`);
         });
       } else {
-        const reviewFeatures = [
+        const reviewRequested = [
           ...selected,
           ...suggestions(ratings)
             .filter(({ id }) => !options.without.includes(id))
@@ -152,6 +152,7 @@ export async function runConfigurator(options: ConfiguratorOptions): Promise<Con
               featureCatalog.some((feature) => feature.id === id),
             ),
         ];
+        const reviewFeatures = createFeatureSelection(reviewRequested, packageManager).features;
         text(frame, 0, 3, "Enter create/merge  Esc back");
         text(
           frame,

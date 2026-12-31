@@ -11,6 +11,7 @@ help_run = subprocess.run(["node", cli, "--help"], capture_output=True, text=Tru
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work)
+    os.environ["TERM"] = "xterm-256color"
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     os.execvp("node", ["node", cli, "create", "--name", "probe"])
 def drain(duration):
@@ -53,7 +54,10 @@ def render(data, rows=24, cols=80):
     return "\n".join("".join(line).rstrip() for line in grid)
 
 
-out = drain(3.0)
+out = b""
+deadline = time.time() + 8.0
+while time.time() < deadline and b"Formatting" not in out:
+    out += drain(0.25)
 initial_screen = render(out)
 for delay in (1.0, 1.0, 1.5, 3.0):
     os.write(fd, b"\r")
