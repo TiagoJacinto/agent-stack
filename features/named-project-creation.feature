@@ -10,9 +10,9 @@ Feature: Create a named project in the current directory
     And the generated package is named "test-agent-stack"
     And the generated project includes formatting and unit testing
 
-  Scenario: Create a named project with interactive feature selection
+  Scenario: Create a named project with explicit core-only selection
     Given an empty workspace for a new project
-    When I create a project with "--name test-agent-stack --package-manager bun" and decline all optional features
+    When I run agent-stack in that workspace with "--name test-agent-stack --no-interactive --features none --package-manager bun"
     Then the project is generated in the workspace's "test-agent-stack" directory
     And the generated package is named "test-agent-stack"
     And the command does not ask for a project name or directory
@@ -42,16 +42,16 @@ Feature: Create a named project in the current directory
     And all user-owned content is preserved
     And no project files are generated
 
-  Scenario: Ask for a missing project name interactively
+  Scenario: Reject a missing project name without a TTY
     Given an empty workspace for a new project
-    When I create a project with "--features vitest,oxfmt --package-manager bun", enter "test-agent-stack" as its name, and decline the remaining optional features
-    Then the command asks for the project name
-    And the project is generated in the workspace's "test-agent-stack" directory
-    And the generated package is named "test-agent-stack"
-    And the generated project includes formatting and unit testing
+    When I run agent-stack in that workspace with "--features vitest,oxfmt --package-manager bun"
+    Then the command fails without asking questions
+    And the error explains "--name is required"
+    And the workspace remains empty
 
-  Scenario: Reject an invalid interactively entered project name
+  Scenario: Reject an invalid project name without a TTY
     Given an empty workspace for a new project
-    When I create a project with "--preset minimum" and enter "../outside" as its name
-    Then the command fails because the project name is invalid
+    When I run agent-stack in that workspace with "--name ../outside --no-interactive --preset minimum"
+    Then the command fails without asking questions
+    And the error explains "the project name is invalid"
     And the workspace remains empty

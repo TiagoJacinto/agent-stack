@@ -239,7 +239,13 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
         `Unexpected destination "${targetDirectory}"; use --name instead of a destination.`,
       );
     }
-    if (name === undefined && nonInteractive) {
+    const impliedNonInteractive =
+      nonInteractive ||
+      preset !== undefined ||
+      features !== undefined ||
+      Object.keys(ratings).length > 0 ||
+      without.length > 0;
+    if (name === undefined && impliedNonInteractive) {
       throw new Error("--name is required when creating a project non-interactively.");
     }
     if (name !== undefined) validateProjectName(name);

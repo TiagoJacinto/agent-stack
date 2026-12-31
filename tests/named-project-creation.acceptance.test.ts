@@ -87,19 +87,15 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
   });
 
   Scenario(
-    "Create a named project with interactive feature selection",
+    "Create a named project with explicit core-only selection",
     ({ Given, When, Then, And }) => {
       Given("an empty workspace for a new project", async () => {
         workspace = await mkdtemp(join(tmpdir(), "agent-stack-named-"));
       });
-      When(
-        "I create a project with {string} and decline all optional features",
-        async (_context, args: string) => {
-          project = join(workspace, "test-agent-stack");
-          const answers = `${"n\n".repeat(30)}`;
-          result = await runCli(argumentsFrom(args), workspace, answers);
-        },
-      );
+      When("I run agent-stack in that workspace with {string}", async (_context, args: string) => {
+        project = join(workspace, "test-agent-stack");
+        result = await runCli(argumentsFrom(args), workspace);
+      });
       Then(
         "the project is generated in the workspace's {string} directory",
         async (_context, name: string) => {
@@ -120,55 +116,39 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
     },
   );
 
-  Scenario("Ask for a missing project name interactively", ({ Given, When, Then, And }) => {
+  Scenario("Reject a missing project name without a TTY", ({ Given, When, Then, And }) => {
     Given("an empty workspace for a new project", async () => {
       workspace = await mkdtemp(join(tmpdir(), "agent-stack-named-"));
     });
-    When(
-      "I create a project with {string}, enter {string} as its name, and decline the remaining optional features",
-      async (_context, args: string, name: string) => {
-        project = join(workspace, name);
-        result = await runCli(argumentsFrom(args), workspace, `${name}\n${"n\n".repeat(30)}`);
-      },
-    );
-    Then("the command asks for the project name", () => {
-      expect(result.code, result.stderr).toBe(0);
-      expect(result.stdout).toContain("Project name:");
+    When("I run agent-stack in that workspace with {string}", async (_context, args: string) => {
+      result = await runCli(argumentsFrom(args), workspace);
     });
-    And(
-      "the project is generated in the workspace's {string} directory",
-      async (_context, name: string) => {
-        expect(project).toBe(join(workspace, name));
-        await readFile(join(project, "package.json"), "utf8");
-      },
-    );
-    And("the generated package is named {string}", async (_context, name: string) => {
-      const packageJson = JSON.parse(await readFile(join(project, "package.json"), "utf8")) as {
-        name: string;
-      };
-      expect(packageJson.name).toBe(name);
+    Then("the command fails without asking questions", () => {
+      expect(result.code).not.toBe(0);
+      expect(result.stdout).not.toMatch(/Project directory:|Package manager \[|Include .*\?/);
     });
-    And("the generated project includes formatting and unit testing", async () => {
-      const packageJson = JSON.parse(await readFile(join(project, "package.json"), "utf8")) as {
-        devDependencies: Record<string, string>;
-      };
-      expect(packageJson.devDependencies).toHaveProperty("oxfmt");
-      expect(packageJson.devDependencies).toHaveProperty("vitest");
+    And("the error explains {string}", (_context, problem: string) => {
+      expect(result.stderr).toMatch(
+        new RegExp(problem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"),
+      );
+    });
+    And("the workspace remains empty", async () => {
+      expect(await readdir(workspace)).toEqual([]);
     });
   });
 
-  Scenario("Reject an invalid interactively entered project name", ({ Given, When, Then, And }) => {
+  Scenario("Reject an invalid project name without a TTY", ({ Given, When, Then, And }) => {
     Given("an empty workspace for a new project", async () => {
       workspace = await mkdtemp(join(tmpdir(), "agent-stack-named-"));
     });
-    When(
-      "I create a project with {string} and enter {string} as its name",
-      async (_context, args: string, name: string) => {
-        result = await runCli(argumentsFrom(args), workspace, `${name}\n`);
-      },
-    );
-    Then("the command fails because the project name is invalid", () => {
+    When("I run agent-stack in that workspace with {string}", async (_context, args: string) => {
+      result = await runCli(argumentsFrom(args), workspace);
+    });
+    Then("the command fails without asking questions", () => {
       expect(result.code).not.toBe(0);
+      expect(result.stdout).not.toMatch(/Project directory:|Package manager \[|Include .*\?/);
+    });
+    And("the error explains {string}", (_context, problem: string) => {
       expect(result.stderr).toMatch(/invalid project name/i);
     });
     And("the workspace remains empty", async () => {
