@@ -7,8 +7,6 @@ import { promisify } from "node:util";
 import { describeFeature, loadFeature } from "@amiceli/vitest-cucumber";
 import { expect } from "vitest";
 
-import { featureCatalog } from "../src/catalog.js";
-
 const feature = await loadFeature("features/non-interactive-cli.feature");
 const executeFile = promisify(execFile);
 type Result = { code: number | null; stdout: string; stderr: string };
