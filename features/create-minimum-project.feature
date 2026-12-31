@@ -219,37 +219,17 @@ Feature: Create an agent stack project
       export default core;
       """
 
-  Scenario: Warn before dropping unsupported anti-slop-effect
+  Scenario: Reject unsupported anti-slop-effect without a TTY
     Given an empty workspace for a new project
-    When I create "combined-project" without a preset
-    And I select these features:
-      | feature          |
-      | oxlint           |
-      | anti-slop        |
-      | anti-slop-effect |
-      | ultracite        |
-    Then the command warns that Ultracite does not support anti-slop-effect
-    And the command asks for confirmation before generating the project
-    When I confirm the warning
-    Then the generated project contains this Oxlint configuration:
-      """ts
-      import { defineConfig } from "oxlint";
-      import core from "ultracite/oxlint/core";
-      import antislop from "ultracite/oxlint/anti-slop";
+    When I run agent-stack with "--name combined-project --no-interactive --features oxlint,anti-slop,anti-slop-effect,ultracite"
+    Then the command fails without asking questions
+    And the workspace remains empty
 
-      export default defineConfig({
-        extends: [core, antislop],
-        ignorePatterns: core.ignorePatterns,
-      });
-      """
-    And the generated project contains no anti-slop-effect configuration
-    And the manifest records "anti-slop-effect" as omitted
-
-  Scenario: Cancel generation after an unsupported combination warning
+  Scenario: Reject unsupported combination without a TTY
     Given an empty workspace for a new project
-    When I create "cancelled-project" with Oxlint, Ultracite, and anti-slop-effect
-    And I decline the compatibility warning
-    Then the command does not generate a project
+    When I run agent-stack with "--name cancelled-project --no-interactive --features oxlint,anti-slop,anti-slop-effect,ultracite"
+    Then the command fails without asking questions
+    And the workspace remains empty
 
   Scenario: The create command rejects a non-empty target before feature selection
     Given a workspace containing an existing "existing-project" directory

@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -805,105 +805,43 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
     );
   });
 
-  Scenario("Warn before dropping unsupported anti-slop-effect", ({ Given, When, Then, And }) => {
-    let interactiveOutput: ProcessResult | undefined;
-
+  Scenario("Reject unsupported anti-slop-effect without a TTY", ({ Given, When, Then, And }) => {
     Given("an empty workspace for a new project", async () => {
       workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
     });
-
-    When("I create {string} without a preset", async (_context, projectName: string) => {
-      const currentWorkspace = requireState(workspace, "The workspace was not created.");
-      generatedProject = join(currentWorkspace, projectName);
-    });
-
-    And("I select these features:", async (_context, rows: { feature: string }[]) => {
-      const project = requireState(generatedProject, "The project was not named.");
-      interactiveOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
-        requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature)), "y"),
+    When("I run agent-stack with {string}", async (_context, args: string) => {
+      generatedProject = join(requireState(workspace, "workspace missing"), "combined-project");
+      failedOutput = await runCommand(
+        [resolve("dist/cli.js"), ...args.split(/\s+/)],
+        requireState(workspace, "workspace missing"),
       );
     });
-
-    Then("the command warns that Ultracite does not support anti-slop-effect", async () => {
-      expect(
-        requireState(interactiveOutput, "The feature selection did not run.").stdout,
-      ).toContain("Warning: Ultracite does not support anti-slop-effect.");
+    Then("the command fails without asking questions", () => {
+      expect(requireState(failedOutput, "command missing").code).not.toBe(0);
     });
-
-    And("the command asks for confirmation before generating the project", async () => {
-      expect(
-        requireState(interactiveOutput, "The feature selection did not run.").stdout,
-      ).toContain("Continue without unsupported features?");
-    });
-
-    When("I confirm the warning", async () => {
-      expect(requireState(interactiveOutput, "The feature selection did not run.").code).toBe(0);
-    });
-
-    Then(
-      "the generated project contains this Oxlint configuration:",
-      async (_context, configuration: string) => {
-        const project = requireState(generatedProject, "The project was not generated.");
-        await expectGeneratedModuleToEqual(project, "oxlint.config.ts", configuration);
-      },
-    );
-
-    And("the generated project contains no anti-slop-effect configuration", async () => {
-      const project = requireState(generatedProject, "The project was not generated.");
-      await expect(
-        readFile(join(project, "tools/oxlint/anti-slop/effect/index.ts"), "utf8"),
-      ).rejects.toThrow();
-      const config = evaluateGeneratedModule<{ jsPlugins?: { name: string }[] }>(
-        await readFile(join(project, "oxlint.config.ts"), "utf8"),
-      );
-      expect(config.jsPlugins ?? []).not.toContainEqual({ name: "anti-slop-effect" });
-    });
-
-    And("the manifest records {string} as omitted", async (_context, feature: string) => {
-      const project = requireState(generatedProject, "The project was not generated.");
-      const manifest = await readJson<{ selection: { omitted: string[] } }>(
-        join(project, ".agent-stack/manifest.json"),
-      );
-      expect(manifest.selection.omitted).toContain(feature);
+    And("the workspace remains empty", async () => {
+      expect(await readdir(requireState(workspace, "workspace missing"))).toEqual([]);
     });
   });
 
-  Scenario(
-    "Cancel generation after an unsupported combination warning",
-    ({ Given, When, Then, And }) => {
-      let interactiveOutput: ProcessResult | undefined;
-
-      Given("an empty workspace for a new project", async () => {
-        workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
-      });
-
-      When(
-        "I create {string} with Oxlint, Ultracite, and anti-slop-effect",
-        async (_context, projectName: string) => {
-          const currentWorkspace = requireState(workspace, "The workspace was not created.");
-          generatedProject = join(currentWorkspace, projectName);
-          interactiveOutput = await runInteractive(
-            [resolve("dist/cli.js"), "create", "--name", projectName],
-            currentWorkspace,
-            featureInput(new Set(["oxlint", "anti-slop", "anti-slop-effect", "ultracite"]), "n"),
-          );
-        },
+  Scenario("Reject unsupported combination without a TTY", ({ Given, When, Then, And }) => {
+    Given("an empty workspace for a new project", async () => {
+      workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
+    });
+    When("I run agent-stack with {string}", async (_context, args: string) => {
+      generatedProject = join(requireState(workspace, "workspace missing"), "cancelled-project");
+      failedOutput = await runCommand(
+        [resolve("dist/cli.js"), ...args.split(/\s+/)],
+        requireState(workspace, "workspace missing"),
       );
-
-      And("I decline the compatibility warning", async () => {
-        expect(
-          requireState(interactiveOutput, "The feature selection did not run.").stdout,
-        ).toContain("Continue without unsupported features?");
-      });
-
-      Then("the command does not generate a project", async () => {
-        const project = requireState(generatedProject, "The project was not named.");
-        await expect(readFile(join(project, "package.json"), "utf8")).rejects.toThrow();
-      });
-    },
-  );
+    });
+    Then("the command fails without asking questions", () => {
+      expect(requireState(failedOutput, "command missing").code).not.toBe(0);
+    });
+    And("the workspace remains empty", async () => {
+      expect(await readdir(requireState(workspace, "workspace missing"))).toEqual([]);
+    });
+  });
 
   Scenario(
     "The create command rejects a non-empty target before feature selection",
