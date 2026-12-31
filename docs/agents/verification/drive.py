@@ -70,7 +70,7 @@ if packed.returncode == 0:
     tarball = packed.stdout.strip().splitlines()[-1]
     packed_dir = tempfile.mkdtemp(prefix="agent-stack-tarball-")
     subprocess.run(["tar", "-xzf", os.path.join(repo, tarball), "-C", packed_dir], check=True)
-    subprocess.run(["npm", "install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=os.path.join(packed_dir, "package"), capture_output=True, timeout=120)
+    subprocess.run(["npm", "install", "--omit=dev", "--legacy-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=os.path.join(packed_dir, "package"), capture_output=True, timeout=120)
     packed_help = subprocess.run(["node", os.path.join(packed_dir, "package", "dist", "cli.js"), "--help"], capture_output=True, text=True, timeout=30)
     checks["packed tarball launches help"] = packed_help.returncode == 0
     shutil.rmtree(packed_dir, ignore_errors=True)
