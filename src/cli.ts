@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
 import { createInterface } from "node:readline/promises";
+import { execFile } from "node:child_process";
 import { stdin, stdout } from "node:process";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
 
 import { ensureTargetDirectoryIsEmpty, generateProject, mergeProject } from "./generator.js";
 import {
@@ -14,27 +16,25 @@ import {
   presetSelection,
   presets,
   omitFeatures,
-  interactiveSelectionState,
   selectionWarnings,
-  type LinterFeatureId,
   type OptionalFeatureId,
 } from "./catalog.js";
 import {
-  acceptedValues,
   checkDeclined,
   isInstruction,
   parseDeclined,
   parseRating,
-  ratingDefinitions,
   ratingNames,
   ratingRecord,
   ratingReport,
   suggestions,
-  type RatingName,
   type Ratings,
   type Suggestion,
   type SuggestionId,
 } from "./ratings.js";
+import { runConfigurator } from "./configurator.js";
+
+const executeFile = promisify(execFile);
 
 interface CliOptions {
   readonly command: "create" | "merge";
@@ -50,15 +50,25 @@ interface CliOptions {
 
 interface InputReader {
   readonly ask: (prompt: string) => Promise<string>;
-  /** Asks a rating or suggestion question, which piped input has to reach. */
   readonly askAboutRatings: (prompt: string) => Promise<string>;
-  /** Whether piped input ended before one of those questions. */
-  readonly endedDuringRatings: () => boolean;
   readonly close: () => void;
 }
 
 async function main(): Promise<void> {
-  const options = parseArguments(process.argv.slice(2));
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    stdout.write(
+      "Usage: create-better-agent-stack [create|merge] [directory] [options]\n\n" +
+        "Interactive commands open a one-screen terminal configurator. Non-TTY commands require flags and never prompt.\n" +
+        "Options: --name <name> --preset <minimum|low|medium|high|maximum> --features <ids> --package-manager <pnpm|bun> --no-interactive\n" +
+        "Ratings: --danger --complexity --vagueness --exposure --without <ids>\n",
+    );
+    return;
+  }
+  if (process.argv.includes("--version") || process.argv.includes("-v")) {
+    stdout.write("2.1.0\n");
+    return;
+  }
+  let options = parseArguments(process.argv.slice(2));
   const preselectedFeatures =
     options.features === undefined ? [] : parseFeatureList(options.features);
   // Interactively, an unrated rating can still be answered, unless a preset skips the questions.
@@ -67,6 +77,18 @@ async function main(): Promise<void> {
       ? []
       : ratingNames.filter((name) => options.ratings[name] === undefined);
   checkDeclined(options.without, options.ratings, preselectedFeatures, unasked);
+  if (
+    !options.nonInteractive &&
+    !stdin.isTTY &&
+    (options.preset !== undefined ||
+      options.features !== undefined ||
+      Object.keys(options.ratings).length > 0)
+  ) {
+    options = { ...options, nonInteractive: true };
+  }
+  if (!options.nonInteractive && !stdin.isTTY) {
+    throw new Error("Interactive configuration requires a TTY. Use --no-interactive with flags.");
+  }
   const needsInput =
     !options.nonInteractive &&
     (options.command === "create"
@@ -80,7 +102,7 @@ async function main(): Promise<void> {
         ? (options.name ?? (await input.ask("Project name: ")).trim())
         : undefined;
     if (projectName !== undefined) validateProjectName(projectName);
-    const targetDirectory =
+    let targetDirectory =
       options.command === "create"
         ? resolve(projectName ?? "")
         : (options.targetDirectory ??
@@ -98,23 +120,25 @@ async function main(): Promise<void> {
         await ensureTargetDirectoryIsEmpty(targetDirectory);
       }
     } else {
-      if (options.command === "create") {
-        await ensureTargetDirectoryIsEmpty(targetDirectory);
-      }
-      let requestedSelection;
-      if (options.preset === undefined) {
-        const chosen = await promptForFeatures(input, options, preselectedFeatures);
-        ({ ratings, declined } = chosen);
-        requestedSelection = chosen.selection;
-      } else {
-        requestedSelection = selectPreset(options.preset, options.packageManager);
-      }
+      const configured = await runConfigurator({
+        command: options.command,
+        name: projectName,
+        targetDirectory,
+        preset: options.preset,
+        features: preselectedFeatures,
+        packageManager: options.packageManager,
+        ratings: options.ratings,
+        without: options.without,
+      });
+      ratings = configured.ratings;
+      const requestedSelection = configured.selection;
+      targetDirectory =
+        options.command === "create"
+          ? resolve(configured.targetDirectory)
+          : configured.targetDirectory;
+      if (options.command === "create") await ensureTargetDirectoryIsEmpty(targetDirectory);
+      declined = new Set(options.without);
       selection = await confirmSelectionWarnings(input, requestedSelection, false);
-    }
-    if (input.endedDuringRatings()) {
-      throw new Error(
-        "The input ended before the project ratings questions were answered. Nothing was written.",
-      );
     }
     const rating = ratingRecord(ratings, selection.features, declined);
     if (selection.mode === "features") selection = { ...selection, rating };
@@ -131,13 +155,29 @@ async function main(): Promise<void> {
       const report = ratingReport(rating, result.rating ?? rating, selection.features, declined);
       stdout.write(`Suggestions from project ratings:\n${report.join("\n")}\n`);
     }
+    await installAndCheck(result.directory, selection.packageManager);
+    const recreate =
+      selection.mode === "preset"
+        ? `create-better-agent-stack ${options.command} ${options.command === "merge" ? targetDirectory : `--name ${projectName ?? targetDirectory.split("/").at(-1)}`} --preset ${selection.preset} --package-manager ${selection.packageManager}`
+        : `create-better-agent-stack ${options.command} ${options.command === "merge" ? targetDirectory : `--name ${projectName ?? targetDirectory.split("/").at(-1)}`} --features ${selection.requested.join(",") || "none"} --package-manager ${selection.packageManager}`;
     stdout.write(
       `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} (${result.files.length} files).\n` +
         result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("") +
-        `Next: cd ${targetDirectory} && ${selection.packageManager} install && ${selection.packageManager} check\n`,
+        `Recreate: ${recreate}\n`,
     );
   } finally {
     input.close();
+  }
+}
+
+async function installAndCheck(directory: string, packageManager: PackageManager): Promise<void> {
+  const command = packageManager === "bun" ? "bun" : "pnpm";
+  try {
+    await executeFile(command, ["install"], { cwd: directory, timeout: 120_000 });
+    await executeFile(command, ["check"], { cwd: directory, timeout: 120_000 });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Generated project verification failed after install/check: ${detail}`);
   }
 }
 
@@ -296,84 +336,6 @@ function capitalize(value: string): string {
   return `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
 }
 
-async function promptForFeatures(
-  input: InputReader,
-  options: CliOptions,
-  preselectedFeatures: readonly OptionalFeatureId[],
-) {
-  const packageManager =
-    options.packageManager === undefined
-      ? await promptForPackageManager(input)
-      : selectPackageManager(options.packageManager);
-  const ratings = await promptForRatings(input, options.ratings);
-  checkDeclined(options.without, ratings, preselectedFeatures);
-  const suggested = suggestions(ratings);
-  const declined = new Set(options.without);
-  stdout.write("Select optional features. Type y to include each feature.\n");
-  const requested = [...new Set(preselectedFeatures)];
-  const selected = createFeatureSelection(requested, packageManager).features.filter(
-    (feature): feature is OptionalFeatureId => featureCatalog.some(({ id }) => id === feature),
-  );
-  for (const feature of featureCatalog.filter(({ parent }) => parent === null)) {
-    await promptForFeature(feature, { input, selected, requested, suggested, declined, depth: 0 });
-  }
-  if (selected.includes("ultracite") && !hasSelectedLinter(selected)) {
-    const backend = await promptForUltraciteBackend(input);
-    selected.push(backend);
-    requested.push(backend);
-  }
-  for (const suggestion of suggested) {
-    if (isInstruction(suggestion.id) && !declined.has(suggestion.id)) {
-      const accepted = await confirmSuggestion(input, suggestion.id, suggestion);
-      if (!accepted) declined.add(suggestion.id);
-    }
-  }
-  const selection = createFeatureSelection(
-    withSuggestions(requested, suggested, declined),
-    packageManager,
-  );
-  return { selection, ratings, declined };
-}
-
-async function promptForRatings(input: InputReader, given: Ratings): Promise<Ratings> {
-  let ratings = given;
-  for (const name of ratingNames.filter((candidate) => given[candidate] === undefined)) {
-    const value = await promptForRating(input, name);
-    if (value !== undefined) ratings = { ...ratings, [name]: value };
-  }
-  return ratings;
-}
-
-async function promptForRating(input: InputReader, name: RatingName): Promise<number | undefined> {
-  const { question, anchors } = ratingDefinitions[name];
-  stdout.write(
-    `${question}\n${anchors.map(([value, anchor]) => `  ${value} - ${anchor}`).join("\n")}\n`,
-  );
-  for (;;) {
-    const response = (await input.askAboutRatings(`${name} (${acceptedValues}) [skip]: `)).trim();
-    if (/^(|skip|no?)$/i.test(response)) return undefined;
-    try {
-      return parseRating(response, name);
-    } catch (error) {
-      stdout.write(`\n${(error as Error).message}\n`);
-    }
-  }
-}
-
-async function confirmSuggestion(
-  input: InputReader,
-  label: string,
-  { rating, value }: Suggestion,
-  indent = "",
-): Promise<boolean> {
-  const response = (
-    await input.askAboutRatings(
-      `${indent}Include ${label}? (suggested by ${rating} ${value}) [Y/n]: `,
-    )
-  ).trim();
-  return !/^no?$/i.test(response);
-}
-
 function parseFeatureList(value: string): OptionalFeatureId[] {
   const names = value.split(",").map((feature) => feature.trim());
   if (names.some((feature) => feature.length === 0)) {
@@ -391,92 +353,8 @@ function parseFeatureList(value: string): OptionalFeatureId[] {
   return [...new Set(names)] as OptionalFeatureId[];
 }
 
-async function promptForPackageManager(input: InputReader): Promise<PackageManager> {
-  stdout.write("Choose a package manager:\n  (*) pnpm\n  ( ) Bun\n");
-  const response = (await input.ask("Package manager [1]: ")).trim().toLowerCase();
-  if (response.length === 0 || response === "1" || response === "pnpm") return packageManagers[0];
-  if (response === "2" || response === "bun") return packageManagers[1];
-  throw new Error(
-    `Unknown package manager "${response}". Available: ${packageManagers.join(", ")}.`,
-  );
-}
-
 function hasSelectedLinter(selected: readonly OptionalFeatureId[]): boolean {
   return linterFeatures.some((linter) => selected.includes(linter));
-}
-
-async function promptForUltraciteBackend(input: InputReader): Promise<LinterFeatureId> {
-  stdout.write("Choose Ultracite's backend:\n  1. Oxlint (default)\n  2. ESLint\n");
-  const response = (await input.ask("Backend [1]: ")).trim().toLowerCase();
-  if (response.length === 0 || response === "1" || response === "oxlint") return "oxlint";
-  if (response === "2" || response === "eslint") return "eslint";
-  throw new Error(`Unknown Ultracite backend "${response}". Available backends: oxlint, eslint.`);
-}
-
-type FeatureDefinition = (typeof featureCatalog)[number];
-
-interface FeaturePromptState {
-  readonly input: InputReader;
-  readonly selected: OptionalFeatureId[];
-  readonly requested: OptionalFeatureId[];
-  readonly suggested: readonly Suggestion[];
-  readonly declined: Set<SuggestionId>;
-  readonly depth: number;
-}
-
-async function promptForFeature(
-  feature: FeatureDefinition,
-  state: FeaturePromptState,
-): Promise<void> {
-  const capabilityState = interactiveSelectionState(state.requested)[feature.id];
-  if (state.selected.includes(feature.id)) {
-    if (capabilityState?.locked) {
-      stdout.write(
-        `${"  ".repeat(state.depth)}${feature.label} (selected automatically; locked)\n`,
-      );
-    }
-    for (const child of featureCatalog.filter(({ parent }) => parent === feature.id)) {
-      await promptForFeature(child, { ...state, depth: state.depth + 1 });
-    }
-    return;
-  }
-
-  if (state.declined.has(feature.id)) return;
-  const indent = "  ".repeat(state.depth);
-  const suggestion = state.suggested.find(({ id }) => id === feature.id);
-  const incompatibleNote = capabilityState?.incompatible
-    ? " (incompatible with current selection; unavailable)"
-    : "";
-  if (suggestion === undefined) {
-    const response = (
-      await state.input.ask(`${indent}Include ${feature.label}?${incompatibleNote} [y/N]: `)
-    ).trim();
-    if (!/^y(es)?$/i.test(response)) return;
-    if (capabilityState?.incompatible) {
-      createFeatureSelection([...state.requested, feature.id]);
-    }
-  } else if (!(await confirmSuggestion(state.input, feature.label, suggestion, indent))) {
-    state.declined.add(feature.id);
-    return;
-  }
-
-  const previouslySelected = new Set(state.selected);
-  state.selected.push(feature.id);
-  state.requested.push(feature.id);
-  const updatedState = interactiveSelectionState(state.requested);
-  for (const candidate of featureCatalog) {
-    if (
-      candidate.id !== feature.id &&
-      !previouslySelected.has(candidate.id) &&
-      updatedState[candidate.id]?.locked
-    ) {
-      state.selected.push(candidate.id);
-      stdout.write(`${indent}  ${candidate.label} (selected automatically; locked)\n`);
-    }
-  }
-  for (const child of featureCatalog.filter(({ parent }) => parent === feature.id)) {
-    await promptForFeature(child, { ...state, depth: state.depth + 1 });
-  }
 }
 
 async function confirmSelectionWarnings(
@@ -509,7 +387,6 @@ async function createInputReader(needsInput: boolean): Promise<InputReader> {
     return {
       ask: async () => "",
       askAboutRatings: async () => "",
-      endedDuringRatings: () => false,
       close: () => undefined,
     };
   }
@@ -520,41 +397,10 @@ async function createInputReader(needsInput: boolean): Promise<InputReader> {
     return {
       ask,
       askAboutRatings: ask,
-      endedDuringRatings: () => false,
       close: () => terminal.close(),
     };
   }
-
-  const lines = (await readPipedInput()).split(/\r?\n/);
-  // A final newline ends the last answer. It is not another, blank one.
-  if (lines.at(-1) === "") lines.pop();
-  let index = 0;
-  let endedDuringRatings = false;
-  const ask = async (prompt: string) => {
-    stdout.write(prompt);
-    return lines[index++] ?? "";
-  };
-  return {
-    ask,
-    askAboutRatings: (prompt) => {
-      if (index >= lines.length) endedDuringRatings = true;
-      return ask(prompt);
-    },
-    endedDuringRatings: () => endedDuringRatings,
-    close: () => undefined,
-  };
-}
-
-function readPipedInput(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: string[] = [];
-    stdin.setEncoding("utf8");
-    stdin.on("data", (chunk: string | Buffer) => {
-      chunks.push(typeof chunk === "string" ? chunk : chunk.toString());
-    });
-    stdin.on("end", () => resolve(chunks.join("")));
-    stdin.on("error", reject);
-  });
+  throw new Error("Interactive configuration requires a TTY. Use --no-interactive with flags.");
 }
 
 main().catch((error: unknown) => {
