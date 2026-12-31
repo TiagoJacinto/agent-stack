@@ -12,6 +12,7 @@
       },
       "devDependencies": {
         "@amiceli/vitest-cucumber": "^7.0.0",
+        "@antithesishq/bombadil": "0.9.0",
         "@axe-core/playwright": "^4.14.1",
         "@babel/types": "^7.29.20",
         "@types/node": "^22.15.30",
@@ -28,6 +29,8 @@
   },
   "packages": {
     "@amiceli/vitest-cucumber": ["@amiceli/vitest-cucumber@7.0.0", "", { "dependencies": { "callsites": "4.2.0", "minimist": "1.2.8", "parsecurrency": "1.1.1", "ts-morph": "28.0.0" }, "peerDependencies": { "vitest": "^4.0.4" }, "bin": { "vitest-cucumber": "dist/cli-generate.js" } }, "sha512-RjadvOolQ/g0uu4ntoZ4iBaTHy2NBxllxcco/apY1o42C5Y8g5OqCTstzmiX0PGa2izb/DskAwocBzsuRtLmLg=="],
+
+    "@antithesishq/bombadil": ["@antithesishq/bombadil@0.9.0", "", { "bin": { "bombadil": "bin/bombadil.js" } }, "sha512-y1AYo/0XdtvEsvRjrffNGDgFPc3+yr0RiAON7aoPkGLUa75bIZqkSYbMCGkvTUOZQlX2t1wXA5nLnFpaQl9X9w=="],
 
     "@axe-core/playwright": ["@axe-core/playwright@4.14.1", "", { "dependencies": { "axe-core": "~4.14.1" }, "peerDependencies": { "playwright-core": ">= 1.0.0" } }, "sha512-cSN1ijrWLnlOof22sPN4RtWGSoPpt7GzOVyOKomyhnPsy1fPNoRdBiJAUziuCRs8KoK50kKufiMUFt7itAuwOg=="],
 

@@ -12,6 +12,7 @@ import { featureCatalog } from "../src/catalog.js";
 const feature = await loadFeature("features/non-interactive-cli.feature");
 const executeFile = promisify(execFile);
 type Result = { code: number | null; stdout: string; stderr: string };
+const argumentsFrom = (value: string): string[] => value.split(/\s+/).filter(Boolean);
 type Manifest = {
   packageManager: string;
   initialPreset?: string;

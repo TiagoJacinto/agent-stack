@@ -41,6 +41,7 @@
   },
   "devDependencies": {
     "@amiceli/vitest-cucumber": "^7.0.0",
+    "@antithesishq/bombadil": "0.9.0",
     "@axe-core/playwright": "^4.14.1",
     "@babel/types": "^7.29.20",
     "@types/node": "^22.15.30",
