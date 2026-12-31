@@ -204,6 +204,25 @@ function normalizeManagedFiles(value: Record<string, unknown>): ManifestV2["mana
 }
 
 export function featureForPath(path: string, selection: FeatureSelection): string {
+  if (selection.features.includes("control-plane-template")) {
+    if (path === ".agent-stack/control-plane.config.json") return "control-plane-configuration";
+    const route = [
+      "overview",
+      "health",
+      "configuration",
+      "operations",
+      "diagnostics",
+      "self-test",
+    ].find((name) => path === `src/control-plane/routes/${name}.tsx`);
+    if (route !== undefined) return `control-plane-${route}`;
+    if (
+      path.startsWith("src/control-plane/") ||
+      path === "src/App.tsx" ||
+      path === "tools/control-plane-smoke.ts"
+    ) {
+      return "control-plane-template";
+    }
+  }
   const match = [...selection.features].find((feature) => path.includes(feature));
   return match ?? "core";
 }
