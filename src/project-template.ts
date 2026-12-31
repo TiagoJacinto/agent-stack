@@ -33,7 +33,7 @@ const eslintSupportDependencies = {
   "eslint-plugin-promise": "^7.3.0",
   "eslint-plugin-sonarjs": "^4.2.0",
   "eslint-plugin-storybook": "^10.6.0",
-  "eslint-plugin-unicorn": "^74.0.0",
+  "eslint-plugin-unicorn": "^77.0.0",
   "eslint-plugin-unused-imports": "^4.4.1",
   globals: "^17.12.0",
   prettier: "^3.9.6",
@@ -638,7 +638,18 @@ function eslintConfig(selection: FeatureSelection): string {
     `;
   }
 
-  return ['import core from "ultracite/eslint/core";', "", "export default core;", ""].join("\n");
+  // Ultracite's test-file rule flags source files that have no tests, so it applies to tests only.
+  return text`
+    import core from "ultracite/eslint/core";
+
+    export default [
+      ...core,
+      {
+        files: ["src/**/*.{ts,tsx}"],
+        rules: { "sonarjs/no-empty-test-file": "off" },
+      },
+    ];
+  `;
 }
 
 function oxlintConfig(selection: FeatureSelection): string {

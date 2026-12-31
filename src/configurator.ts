@@ -71,7 +71,8 @@ export async function runConfigurator(options: ConfiguratorOptions): Promise<Con
       selection,
       ratings,
     });
-    app.exit(0);
+    // `exit` calls process.exit at once, which would end the CLI before it generates the project.
+    app.stop();
   };
 
   const app = runApp({

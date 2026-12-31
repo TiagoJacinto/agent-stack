@@ -180,7 +180,7 @@ Feature: Create an agent stack project
     And I select these features:
       | feature   |
       | ultracite |
-    And I accept Oxlint as the default Ultracite backend
+    And Oxlint is the default Ultracite backend without a prompt
     Then the resolved features include "ultracite"
     And the resolved features include "oxlint"
     And the generated project contains this Oxlint configuration:
@@ -216,7 +216,13 @@ Feature: Create an agent stack project
       """mjs
       import core from "ultracite/eslint/core";
 
-      export default core;
+      export default [
+        ...core,
+        {
+          files: ["src/**/*.{ts,tsx}"],
+          rules: { "sonarjs/no-empty-test-file": "off" },
+        },
+      ];
       """
 
   Scenario: Reject unsupported anti-slop-effect without a TTY

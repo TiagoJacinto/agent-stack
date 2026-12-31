@@ -729,11 +729,10 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
       );
     });
 
-    And("I accept Oxlint as the default Ultracite backend", async () => {
+    And("Oxlint is the default Ultracite backend without a prompt", async () => {
       const output = requireState(interactiveOutput, "The feature selection did not run.");
-      expect(output.stdout).toContain("Choose Ultracite's backend:");
-      expect(output.stdout).toContain("Backend [1]:");
-      expect(output.code).toBe(0);
+      expect(output.code, output.stderr).toBe(0);
+      expect(output.stdout).not.toContain("Choose Ultracite's backend:");
     });
 
     Then("the resolved features include {string}", async (_context, feature: string) => {

@@ -398,7 +398,7 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
           (entry) =>
             entry.isFile() &&
             !entry.parentPath.includes("node_modules") &&
-            !/^(?:pnpm|bun|package-lock)\.lock(?:\.yaml)?$/.test(entry.name),
+            !/^(?:pnpm-lock\.yaml|bun\.lock|package-lock\.json)$/.test(entry.name),
         );
         expect(generatedFiles).toHaveLength(paths.length);
       },

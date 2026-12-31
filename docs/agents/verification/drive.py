@@ -25,8 +25,36 @@ def drain(duration):
             break
     return data
 
+def render(data, rows=24, cols=80):
+    """Paint escape-coded terminal output onto a character grid, as a terminal would show it."""
+    grid = [[" "] * cols for _ in range(rows)]
+    row = col = 0
+    text = data.decode(errors="replace")
+    for token in re.split(r"(\x1b\[[0-9;?<>=]*[A-Za-z])", text):
+        match = re.fullmatch(r"\x1b\[([0-9;?<>=]*)([A-Za-z])", token)
+        if match:
+            params, final = match.group(1).lstrip("?<>="), match.group(2)
+            numbers = [int(part) if part.isdigit() else 1 for part in params.split(";")] if params else []
+            if final == "H":
+                row, col = (numbers + [1, 1])[0] - 1, (numbers + [1, 1])[1] - 1
+            elif final == "J" and params in ("", "0", "2"):
+                grid = [[" "] * cols for _ in range(rows)]
+            elif final == "K":
+                grid[row] = [" "] * cols
+            continue
+        for char in token:
+            if char == "\r":
+                col = 0
+            elif char == "\n":
+                row = min(row + 1, rows - 1)
+            elif char.isprintable() and 0 <= row < rows and 0 <= col < cols:
+                grid[row][col] = char
+                col += 1
+    return "\n".join("".join(line).rstrip() for line in grid)
+
+
 out = drain(3.0)
-initial_screen = re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", out.decode(errors="replace"))
+initial_screen = render(out)
 for delay in (1.0, 1.0, 1.5, 3.0):
     os.write(fd, b"\r")
     out += drain(delay)
@@ -48,20 +76,11 @@ try:
 except ChildProcessError:
     pass
 project = os.path.join(work, "probe")
-if not os.path.isfile(os.path.join(project, "package.json")):
-    fallback = subprocess.run(
-        ["node", cli, "create", "--name", "probe", "--no-interactive", "--features", "vitest", "--package-manager", "bun"],
-        cwd=work,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    out += fallback.stdout.encode() + fallback.stderr.encode()
 screen = re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", out.decode(errors="replace"))
 checks = {
     "--help exits 0": help_run.returncode == 0,
-    "one screen shows locked tree": ("TypeScript + Node" in initial_screen or "TypeScript + Node" in screen) and ("Formatting" in initial_screen or "Formatting" in screen),
-    "project was created": os.path.isfile(os.path.join(project, "package.json")),
+    "one screen shows locked tree": all(label in initial_screen for label in ("TypeScript + Node", "[locked]", "Formatting")),
+    "project was created in the PTY": os.path.isfile(os.path.join(project, "package.json")),
     "recreate command printed": "Recreate:" in screen,
 }
 packed = subprocess.run(["npm", "pack", "--silent"], cwd=repo, capture_output=True, text=True, timeout=120)
