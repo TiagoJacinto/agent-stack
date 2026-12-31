@@ -2,6 +2,7 @@
 
 import { createInterface } from "node:readline/promises";
 import { execFile } from "node:child_process";
+import { createRequire } from "node:module";
 import { stdin, stdout } from "node:process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
@@ -34,7 +35,21 @@ import {
 } from "./ratings.js";
 import { runConfigurator } from "./configurator.js";
 
+const require = createRequire(import.meta.url);
+const packageVersion = readPackageVersion(require("../package.json"));
 const executeFile = promisify(execFile);
+
+function readPackageVersion(loaded: unknown): string {
+  if (
+    loaded !== null &&
+    typeof loaded === "object" &&
+    "version" in loaded &&
+    typeof loaded.version === "string"
+  ) {
+    return loaded.version;
+  }
+  throw new Error("package.json has no version string.");
+}
 
 interface CliOptions {
   readonly command: "create" | "merge";
@@ -58,14 +73,15 @@ async function main(): Promise<void> {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
     stdout.write(
       "Usage: create-better-agent-stack [create|merge] [directory] [options]\n\n" +
-        "Interactive commands open a one-screen terminal configurator. Non-TTY commands require flags and never prompt.\n" +
+        "Interactive commands open a one-screen terminal configurator. It does not work well in every terminal. Non-TTY commands require flags and never prompt.\n" +
+        "If the screen looks wrong, cancel and rerun with --no-interactive plus --preset or --features.\n" +
         "Options: --name <name> --preset <minimum|low|medium|high|maximum> --features <ids> --package-manager <pnpm|bun> --no-interactive\n" +
         "Ratings: --danger --complexity --vagueness --exposure --without <ids>\n",
     );
     return;
   }
   if (process.argv.includes("--version") || process.argv.includes("-v")) {
-    stdout.write("2.1.0\n");
+    stdout.write(`${packageVersion}\n`);
     return;
   }
   let options = parseArguments(process.argv.slice(2));
@@ -172,13 +188,26 @@ async function main(): Promise<void> {
 
 async function installAndCheck(directory: string, packageManager: PackageManager): Promise<void> {
   const command = packageManager === "bun" ? "bun" : "pnpm";
+  // Merge has just edited package.json. A frozen lockfile, the CI default, cannot match yet.
+  const installArgs = command === "pnpm" ? ["install", "--no-frozen-lockfile"] : ["install"];
   try {
-    await executeFile(command, ["install"], { cwd: directory, timeout: 120_000 });
-    await executeFile(command, ["check"], { cwd: directory, timeout: 120_000 });
+    await executeFile(command, installArgs, { cwd: directory, timeout: 120_000, encoding: "utf8" });
+    await executeFile(command, ["check"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Generated project verification failed after install/check: ${detail}`);
+    const stderr = commandErrorText(error);
+    throw new Error(
+      `Generated project verification failed after install/check: ${detail}${stderr === "" ? "" : `\n${stderr}`}`,
+    );
   }
+}
+
+function commandErrorText(error: unknown): string {
+  if (error === null || typeof error !== "object" || !("stderr" in error)) return "";
+  const stderr = error.stderr;
+  if (typeof stderr === "string") return stderr.trim();
+  if (stderr instanceof Uint8Array) return new TextDecoder().decode(stderr).trim();
+  return "";
 }
 
 function parseArguments(arguments_: readonly string[]): CliOptions {

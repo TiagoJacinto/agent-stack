@@ -28,6 +28,8 @@ Mutation testing runs through the `mutation` script, and in its own GitHub Actio
 3. To add capabilities to an existing project, run `node dist/cli.js merge path/to/project --preset minimum` (or omit `--preset` to configure individual features).
 4. The command installs dependencies, runs the generated project's `check`, and prints a `Recreate:` command. Non-TTY execution never prompts. Use `--no-interactive` with `--preset`, `--features`, or ratings.
 
+The interactive configurator does not work well in every terminal. An 80×24 `xterm-256color` pseudo-terminal check can pass while a real terminal still draws a broken screen. That failure is not explained by screen size. If the screen looks wrong, press Esc or Ctrl+C and rerun with `--no-interactive` plus `--preset` or `--features`.
+
 ### Create a project with Bun
 
 Use `--name` to set the project name explicitly, or omit it to be prompted:
