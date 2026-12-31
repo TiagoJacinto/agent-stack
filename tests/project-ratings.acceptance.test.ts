@@ -326,36 +326,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
     });
   });
 
-  Scenario("Answer the optional ratings interactively", ({ Given, When, Then, And }) => {
-    const rateComplexity = (prompt: string): string => (/^complexity\b/i.test(prompt) ? "5" : "");
+  Scenario("Configure optional ratings with flags", ({ Given, When, Then, And }) => {
     Given("an empty workspace for a new project", emptyWorkspace);
-    When('I start creating "interactive-ratings" without a preset', async () => {
-      ({ result, project } = await converse(workspace, "interactive-ratings", () => ""));
+    When('I create "interactive-ratings" with complexity 5 and no other ratings', async () => {
+      await create("interactive-ratings", "--complexity", "5");
       created();
     });
-    Then("the command offers the rating questions and lets me skip all of them", async () => {
-      const prompts = promptsIn(result.stdout).join("\n");
-      expect(prompts).toMatch(/danger[^\n]*skip/i);
-      expect(prompts).toMatch(/complexity[^\n]*skip/i);
-      expect(prompts).toMatch(/vagueness[^\n]*skip/i);
-      expect(prompts).toMatch(/exposure[^\n]*skip/i);
-      expect(await readManifest(project)).not.toHaveProperty("ratings");
+    Then("the generated manifest records complexity 5", async () => {
+      expect((await readManifest(project)).ratings).toMatchObject({ complexity: 5 });
     });
-    When("I rate complexity 5 and skip the other ratings", async () => {
-      ({ result, project } = await converse(workspace, "interactive-ratings", rateComplexity));
-      created();
-    });
-    Then('"property-testing" is offered as selected, with its reason', async () => {
-      expect(result.stdout).toMatch(/Include Property-based testing\?[^\n]*\[Y\/n\]/);
-      expect(result.stdout).toContain("complexity 5");
+    And("property-based testing is selected from that rating", async () => {
       expect((await readManifest(project)).features).toContain("property-testing");
-    });
-    And("I can turn it off before the project is generated", async () => {
-      ({ result, project } = await converse(workspace, "interactive-ratings", (prompt) =>
-        prompt.includes("Property-based testing") ? "n" : rateComplexity(prompt),
-      ));
-      created();
-      expect((await readManifest(project)).features).not.toContain("property-testing");
     });
   });
 

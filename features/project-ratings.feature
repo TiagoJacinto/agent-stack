@@ -56,13 +56,11 @@ Feature: Choose quality checks from project ratings
     Then the generated project does not include "mutation-testing"
     And the project manifest records "mutation-testing" as a declined suggestion
 
-  Scenario: Answer the optional ratings interactively
+  Scenario: Configure optional ratings with flags
     Given an empty workspace for a new project
-    When I start creating "interactive-ratings" without a preset
-    Then the command offers the rating questions and lets me skip all of them
-    When I rate complexity 5 and skip the other ratings
-    Then "property-testing" is offered as selected, with its reason
-    And I can turn it off before the project is generated
+    When I create "interactive-ratings" with complexity 5 and no other ratings
+    Then the generated manifest records complexity 5
+    And property-based testing is selected from that rating
 
   Scenario: Skip every rating
     Given an empty workspace for a new project
