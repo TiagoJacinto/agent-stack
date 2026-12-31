@@ -52,9 +52,17 @@ export function projectFiles(
     readonly operation?: "create" | "merge";
   },
 ): Readonly<Record<string, string>> {
+  // During a merge, `selection` describes this invocation while `whole` is the
+  // complete resolved project state. Stable project-level artifacts must be
+  // rendered from the latter so repeating a merge is byte-identical.
+  const projectSelection = whole;
+  const manifestSelection: FeatureSelection =
+    selection.mode === "preset"
+      ? { ...selection, features: whole.features, packageManager: whole.packageManager }
+      : { ...selection, features: whole.features, packageManager: whole.packageManager };
   const files: Record<string, string> = {
-    "package.json": packageJson(projectName, selection, { examples, scripts }),
-    "tsconfig.json": tsconfig(selection),
+    "package.json": packageJson(projectName, projectSelection, { examples, scripts }),
+    "tsconfig.json": tsconfig(projectSelection),
     ".gitignore": text`
       node_modules/
       dist/
@@ -63,8 +71,8 @@ export function projectFiles(
       .stryker-tmp/
       .DS_Store
     `,
-    "README.md": projectReadme(projectName, selection, rating, scripts),
-    ".agent-stack/commands.json": commandsJson(selection, scripts),
+    "README.md": projectReadme(projectName, projectSelection, rating, scripts),
+    ".agent-stack/commands.json": commandsJson(projectSelection, scripts),
   };
 
   if (has(selection, "vite-react")) {
@@ -133,7 +141,7 @@ export function projectFiles(
       ]),
   );
   files[".agent-stack/manifest.json"] = json(
-    createManifest(selection, managedFiles, rating, operation),
+    createManifest(manifestSelection, managedFiles, rating, operation),
   );
 
   return files;

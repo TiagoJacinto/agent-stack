@@ -83,8 +83,19 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   const packageManager = installed?.packageManager ?? selection.packageManager;
   const earlier = { ...selection, packageManager, features: installed?.features ?? [] };
   const present = await readPackageEntries(directory);
-  const removed = removedFeatures(present, earlier).filter(
-    (feature) => !selection.features.includes(feature),
+  const removed = [
+    ...removedFeatures(present, earlier),
+    ...(earlier.features.includes("property-testing") &&
+    !present.dependencies.includes("@fast-check/vitest")
+      ? ["property-testing" as FeatureId]
+      : []),
+    ...(earlier.features.includes("state-machine-testing") &&
+    !present.dependencies.includes("fast-check")
+      ? ["state-machine-testing" as FeatureId]
+      : []),
+  ].filter(
+    (feature, index, all) =>
+      !selection.features.includes(feature) && all.indexOf(feature) === index,
   );
   const recorded: FeatureSelection = {
     ...earlier,
@@ -92,10 +103,20 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   };
   const whole: FeatureSelection = {
     ...recorded,
-    // A project that left Vitest still has its `tests` folder, which the linters check.
-    features: recorded.features.filter(
-      (feature) => feature === "vitest" || !removed.includes(feature),
-    ),
+    features: recorded.features.filter((feature) => {
+      if (removed.includes(feature)) return false;
+      const node = featureCatalog.find(({ id }) => id === feature);
+      return !node?.dependencies.some((dependency) => removed.includes(dependency));
+    }),
+  };
+  // A project that left Vitest still has its `tests` folder, which the linters
+  // continue to check even after the Vitest dependency is removed.
+  const checkWhole: FeatureSelection = {
+    ...whole,
+    features:
+      removed.includes("vitest") && recorded.features.includes("vitest")
+        ? [...whole.features, "vitest"]
+        : whole.features,
   };
   const rating = mergeRatingRecords(
     installed?.rating,
@@ -106,7 +127,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   const tests = { tests: entries.includes("tests") };
   const scripts = mergedScripts(
     { present: present.scripts, earlier, selection, recorded },
-    projectScripts(whole, tests),
+    projectScripts(checkWhole, tests),
   );
   const files = projectFiles(projectName, selection, {
     examples: false,
@@ -115,6 +136,24 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     rating,
     operation: "merge",
   });
+  const hasNewFeature = selection.features.some(
+    (feature) =>
+      !earlier.features.includes(feature) ||
+      removed.includes(feature) ||
+      removedFeatures(present, earlier).includes(feature),
+  );
+  const stableFiles =
+    hasNewFeature || (selection.mode === "features" && selection.rating !== undefined)
+      ? files
+      : Object.fromEntries(
+          Object.entries(files).filter(
+            ([path]) =>
+              path !== ".agent-stack/commands.json" &&
+              path !== manifestPath &&
+              path !== "package.json" &&
+              path !== "README.md",
+          ),
+        );
   // A workflow from an earlier command gains the new step, and nothing else.
   const command = packageScriptCommand(packageManager, "mutation");
   const addsMutationStep =
@@ -133,11 +172,18 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       next: agentInstructionsSection(rating),
     },
   ];
-  const reconciles = reconcileFiles(files, { keepLineEndings: rating !== undefined });
+  const reconciles = reconcileFiles(stableFiles, { keepLineEndings: rating !== undefined });
   const changes = await planMerge(directory, {
     ...reconciles,
     ...reconcileSections(sections, reconciles),
-    "package.json": reconcilePackageJson(files["package.json"] ?? "", { earlier, whole }),
+    ...(stableFiles["package.json"] === undefined
+      ? {}
+      : {
+          "package.json": reconcilePackageJson(files["package.json"] ?? "", {
+            earlier,
+            whole,
+          }),
+        }),
     ...(addsMutationStep
       ? { [ciWorkflow]: (existing: string | undefined) => addMutationStep(existing, command) }
       : {}),
@@ -156,7 +202,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     files: Object.keys(changes.files).sort(),
     notices: missingChecks(
       merged.scripts,
-      projectChecks(whole, tests).filter(
+      projectChecks(checkWhole, tests).filter(
         ({ tool, script }) =>
           Object.hasOwn(scripts, script) &&
           (tool === "tsc" || !removed.includes(toolSources[tool].feature)),

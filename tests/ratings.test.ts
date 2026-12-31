@@ -211,16 +211,28 @@ describe("without ratings", () => {
     const rated = { ...selection, rating: ratingRecord({}, selection.features, new Set()) };
     const files = projectFiles("plain", rated, { examples: true });
 
-    expect(files).toEqual(projectFiles("plain", selection, { examples: true }));
+    const normalizeManifest = (content: string): string =>
+      content.replace(/"at": "[^"]+"/g, '"at": "<timestamp>"');
+    const expectedFiles = projectFiles("plain", selection, { examples: true });
+    expect({
+      ...files,
+      ".agent-stack/manifest.json": normalizeManifest(files[".agent-stack/manifest.json"]!),
+    }).toEqual({
+      ...expectedFiles,
+      ".agent-stack/manifest.json": normalizeManifest(expectedFiles[".agent-stack/manifest.json"]!),
+    });
     expect(files["README.md"]).toMatch(/`\.agent-stack\/manifest\.json`\.\n$/);
     expect(files["AGENTS.md"]).toMatch(
       /Never weaken or remove a failing check merely to make it pass\.\n$/,
     );
     expect(Object.keys(JSON.parse(files[".agent-stack/manifest.json"]!))).toEqual([
       "schemaVersion",
+      "agentStackVersion",
       "packageManager",
       "selection",
       "features",
+      "managedFiles",
+      "resolutionHistory",
     ]);
   });
 });

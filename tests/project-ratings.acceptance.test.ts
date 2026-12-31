@@ -422,8 +422,20 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
         const contents = await Promise.all(
           paths.map((path) => readFile(join(project, path), "utf8")),
         );
-        expect(Object.fromEntries(paths.map((path, index) => [path, contents[index]]))).toEqual(
-          minimumPresetFiles,
+        const actual = Object.fromEntries(paths.map((path, index) => [path, contents[index]]));
+        const normalizedManifest = actual[".agent-stack/manifest.json"]?.replace(
+          /"at": "[^"]+"/g,
+          '"at": "<timestamp>"',
+        );
+        const expectedFiles = {
+          ...minimumPresetFiles,
+          ".agent-stack/manifest.json": minimumPresetFiles[".agent-stack/manifest.json"].replace(
+            /"at": "[^"]+"/g,
+            '"at": "<timestamp>"',
+          ),
+        };
+        expect({ ...actual, ".agent-stack/manifest.json": normalizedManifest }).toEqual(
+          expectedFiles,
         );
         const written = await readdir(project, { recursive: true, withFileTypes: true });
         expect(written.filter((entry) => entry.isFile())).toHaveLength(paths.length);

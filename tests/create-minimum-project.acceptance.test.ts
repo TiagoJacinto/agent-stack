@@ -383,6 +383,8 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
               "github-actions",
               "gitleaks",
             ],
+            omitted: [],
+            dependencies: { "github-actions": { requiredBy: ["gitleaks"] } },
           });
         },
       );
