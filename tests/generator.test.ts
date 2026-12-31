@@ -135,6 +135,8 @@ describe("generateProject", () => {
         "github-actions",
         "gitleaks",
       ],
+      omitted: [],
+      dependencies: { "github-actions": { requiredBy: ["gitleaks"] } },
     });
     expect(packageJson.devDependencies).not.toHaveProperty("oxlint");
     const workflow = parseWorkflow(

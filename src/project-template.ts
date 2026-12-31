@@ -8,6 +8,7 @@ import {
 import { agentInstructionsSection, readmeRatingsSection, type RatingRecord } from "./ratings.js";
 import { antiSlopAssets } from "./anti-slop-assets.js";
 import { starterAssets } from "./starter-assets.js";
+import { createManifest, featureForPath, sha256 } from "./manifest.js";
 
 const eslintSupportDependencies = {
   "@typescript-eslint/eslint-plugin": "^8.69.0",
@@ -39,6 +40,7 @@ export function projectFiles(
     whole = selection,
     scripts = projectScripts(whole),
     rating = selection.mode === "features" ? selection.rating : undefined,
+    operation = "create",
   }: {
     /** Example code and its tests, which a new project starts with and a merge leaves out. */
     readonly examples: boolean;
@@ -47,11 +49,17 @@ export function projectFiles(
     readonly scripts?: Readonly<Record<string, string>>;
     /** The ratings to write, which after a merge include those of earlier runs. */
     readonly rating?: RatingRecord | undefined;
+    readonly operation?: "create" | "merge";
   },
 ): Readonly<Record<string, string>> {
+  // During a merge, `selection` describes this invocation while `whole` is the
+  // complete resolved project state. Stable project-level artifacts must be
+  // rendered from the latter so repeating a merge is byte-identical.
+  const projectSelection = whole;
+  const manifestSelection: FeatureSelection = whole;
   const files: Record<string, string> = {
-    "package.json": packageJson(projectName, selection, { examples, scripts }),
-    "tsconfig.json": tsconfig(selection),
+    "package.json": packageJson(projectName, projectSelection, { examples, scripts }),
+    "tsconfig.json": tsconfig(projectSelection),
     ".gitignore": text`
       node_modules/
       dist/
@@ -60,8 +68,8 @@ export function projectFiles(
       .stryker-tmp/
       .DS_Store
     `,
-    "README.md": projectReadme(projectName, selection, rating),
-    ".agent-stack/manifest.json": manifest(selection, rating),
+    "README.md": projectReadme(projectName, projectSelection, rating, scripts),
+    ".agent-stack/commands.json": commandsJson(projectSelection, scripts),
   };
 
   if (has(selection, "vite-react")) {
@@ -120,6 +128,18 @@ export function projectFiles(
   if (has(selection, "agent-context")) {
     Object.assign(files, agentContextFiles(selection, rating));
   }
+
+  const managedFiles = Object.fromEntries(
+    Object.entries(files)
+      .filter(([path]) => path !== ".agent-stack/manifest.json")
+      .map(([path, content]) => [
+        path,
+        { capability: featureForPath(path, selection), sha256: sha256(content) },
+      ]),
+  );
+  files[".agent-stack/manifest.json"] = json(
+    createManifest(manifestSelection, managedFiles, rating, operation),
+  );
 
   return files;
 }
@@ -246,6 +266,45 @@ export function projectScripts(
       .map((name) => packageScriptCommand(selection.packageManager, name))
       .join(" && "),
   };
+}
+
+export interface CommandRecord {
+  readonly name: string;
+  readonly command: string;
+  readonly longRunning?: boolean;
+}
+
+export interface CommandInventory {
+  readonly packageScripts: Readonly<Record<string, CommandRecord>>;
+  readonly generatedCli: readonly CommandRecord[];
+  readonly documented: readonly CommandRecord[];
+}
+
+export function commandInventory(
+  selection: FeatureSelection,
+  scripts = projectScripts(selection),
+): CommandInventory {
+  const packageScripts = Object.fromEntries(
+    Object.entries(scripts).map(([name, command]) => [
+      name,
+      { name, command, ...(name === "dev" || name === "preview" ? { longRunning: true } : {}) },
+    ]),
+  );
+  const documentedNames = ["dev", "build", "preview", "test", "mutation", "check"].filter((name) =>
+    Object.hasOwn(packageScripts, name),
+  );
+  return {
+    packageScripts,
+    generatedCli: [],
+    documented: documentedNames.map((name) => packageScripts[name]!),
+  };
+}
+
+function commandsJson(
+  selection: FeatureSelection,
+  scripts: Readonly<Record<string, string>>,
+): string {
+  return json(commandInventory(selection, scripts));
 }
 
 function packageJson(
@@ -766,6 +825,7 @@ function projectReadme(
   projectName: string,
   selection: FeatureSelection,
   rating: RatingRecord | undefined,
+  scripts: Readonly<Record<string, string>> = projectScripts(selection),
 ): string {
   const viteReact = has(selection, "vite-react");
   const runScript = (script: string): string =>
@@ -774,21 +834,18 @@ function projectReadme(
     selection.mode === "preset"
       ? `the ${selection.preset[0]?.toUpperCase()}${selection.preset.slice(1)} preset`
       : "individually selected features";
-  const commands = [
-    viteReact
-      ? `- \`${runScript("dev")}\` — start the Vite development server.`
-      : `- \`${runScript("dev")}\` — run the entry point in watch mode.`,
-    viteReact
-      ? `- \`${runScript("build")}\` — create the production browser bundle.`
-      : `- \`${runScript("build")}\` — compile production output.`,
-    viteReact ? `- \`${runScript("preview")}\` — preview the production bundle.` : "",
-    has(selection, "vitest") ? `- \`${runScript("test")}\` — run unit tests.` : "",
-    has(selection, "mutation-testing")
-      ? `- \`${runScript("mutation")}\` — run Stryker mutation tests.`
-      : "",
-    `- \`${runScript("check")}\` — run every configured project check.`,
-  ]
-    .filter(Boolean)
+  const inventory = commandInventory(selection, scripts);
+  const descriptions: Readonly<Record<string, string>> = {
+    dev: viteReact ? "start the Vite development server" : "run the entry point in watch mode",
+    build: viteReact ? "create the production browser bundle" : "compile production output",
+    preview: "preview the production bundle",
+    test: "run unit tests",
+    mutation: "run Stryker mutation tests",
+    check: "run every configured project check",
+  };
+  const commands = Object.keys(inventory.packageScripts)
+    .filter((name) => Object.hasOwn(descriptions, name))
+    .map((name) => `- \`${runScript(name)}\` — ${descriptions[name]}.`)
     .join("\n");
   const caught = checkDescriptions
     .flatMap(([feature, description]) => (has(selection, feature) ? [`- ${description}`] : []))
@@ -854,31 +911,6 @@ function agentContextFiles(
     }),
   };
   return { ...files, "AGENTS.md": `${files["AGENTS.md"]}${instructions}` };
-}
-
-function manifest(selection: FeatureSelection, rating: RatingRecord | undefined): string {
-  if (selection.mode === "preset") {
-    return json({
-      schemaVersion: 1,
-      initialPreset: selection.preset,
-      packageManager: selection.packageManager,
-      features: selection.features,
-      ...rating,
-    });
-  }
-
-  return json({
-    schemaVersion: 1,
-    packageManager: selection.packageManager,
-    selection: {
-      mode: "features",
-      requested: selection.requested,
-      resolved: selection.features,
-      ...(selection.omitted.length > 0 ? { omitted: selection.omitted } : {}),
-    },
-    features: selection.features,
-    ...rating,
-  });
 }
 
 function has(selection: FeatureSelection, feature: FeatureId): boolean {

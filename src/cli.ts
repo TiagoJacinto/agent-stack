@@ -243,7 +243,7 @@ function selectPreset(value: string, packageManagerValue?: string) {
   );
 }
 
-function selectNonInteractive(
+export function selectNonInteractive(
   options: CliOptions,
   requestedFeatures: readonly OptionalFeatureId[],
 ) {
