@@ -323,6 +323,8 @@ const manifestPath = ".agent-stack/manifest.json";
 
 async function cli(project: string, ...args: readonly string[]) {
   await mkdir(join(project, "tests"), { recursive: true });
+  await mkdir(join(project, "src"), { recursive: true });
+  await writeFile(join(project, "src/index.ts"), "export const value = 1;\n");
   await writeFile(
     join(project, "tests/rating-smoke.test.ts"),
     "import { expect, test } from 'vitest';\ntest('fixture', () => expect(true).toBe(true));\n",
@@ -379,7 +381,10 @@ describe("the manifest decides what a merge writes", () => {
       );
       await writeFile(join(project, "CLAUDE.md"), "# rules\n");
       await symlink("CLAUDE.md", join(project, "AGENTS.md"));
-      const result = await runCli(["merge", project, "--no-interactive", flag, value], project);
+      const result = await runCli(
+        ["merge", project, "--no-interactive", "--package-manager", "bun", flag, value],
+        project,
+      );
 
       if (flag === "--preset") {
         expect(result.stderr).toMatch(/symlink: AGENTS\.md/);
