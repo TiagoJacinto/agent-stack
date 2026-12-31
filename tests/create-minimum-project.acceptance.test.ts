@@ -368,11 +368,18 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
       When("I select these features:", async (_context, rows: { feature: string }[]) => {
         const project = requireState(generatedProject, "The project was not named.");
-        const selected = new Set(rows.map(({ feature }) => feature));
-        interactiveOutput = await runInteractive(
-          [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+        const selected = rows.map(({ feature }) => feature).join(",");
+        interactiveOutput = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            project.slice(project.lastIndexOf("/") + 1),
+            "--no-interactive",
+            "--features",
+            selected,
+          ],
           requireState(workspace, "The workspace was not created."),
-          featureInput(selected),
         );
       });
 
@@ -1614,6 +1621,18 @@ async function runInteractive(
       resolvePromise({ code, stdout, stderr });
     });
     child.stdin.end(`${input}\n`);
+  });
+}
+
+async function runCommand(arguments_: readonly string[], cwd: string): Promise<ProcessResult> {
+  return new Promise<ProcessResult>((resolvePromise, reject) => {
+    const child = spawn(process.execPath, arguments_, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    child.once("error", reject);
+    child.once("close", (code) => resolvePromise({ code, stdout, stderr }));
   });
 }
 
