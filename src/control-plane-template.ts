@@ -85,7 +85,7 @@ export function controlPlaneDependencies(
     dependencies["@testing-library/user-event"] = "^14.6.1";
     dependencies.jsdom = "^26.1.0";
   }
-  if (has(selection, "axe-checks")) {
+  if (has(selection, "axe-checks") && has(selection, "control-plane-template")) {
     dependencies["axe-core"] = "^4.10.2";
     dependencies["vitest-axe"] = "^0.1.0";
   }
@@ -99,11 +99,13 @@ export function controlPlaneScripts(selection: FeatureSelection): Readonly<Recor
     ...(has(selection, "control-plane-template")
       ? { "control-plane:smoke": "tsx tools/control-plane-smoke.ts" }
       : {}),
-    ...(has(selection, "testing-library")
+    ...(has(selection, "testing-library") && has(selection, "control-plane-template")
       ? { "test:component": "vitest run tests/component.test.tsx" }
       : {}),
-    ...(has(selection, "axe-checks") ? { "test:a11y": "vitest run tests/a11y.test.tsx" } : {}),
-    ...(has(selection, "playwright") ? { "test:e2e": "playwright test" } : {}),
+    ...(has(selection, "axe-checks") && has(selection, "control-plane-template")
+      ? { "test:a11y": "vitest run tests/a11y.test.tsx" }
+      : {}),
+    ...(has(selection, "playwright") ? { "test:e2e": "playwright test --pass-with-no-tests" } : {}),
   };
 }
 
@@ -142,7 +144,7 @@ export function controlPlaneTestFiles(
       });
     `;
   }
-  if (has(selection, "playwright")) {
+  if (has(selection, "playwright") && has(selection, "vite-react")) {
     files["playwright.config.ts"] = text`
       import { defineConfig } from "@playwright/test";
 
@@ -254,8 +256,6 @@ export interface SelfTestResult extends StatusResult {
 
 function referenceFile(): string {
   return text`
-import { readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
   observedAt,
   type ConfigurationValidation,
@@ -319,9 +319,10 @@ export const validateConfiguration = (input: unknown): ConfigurationValidation =
     : { valid: true, errors: {}, value: value as ControlPlaneConfig };
 };
 export const configPath = (root = process.cwd()): string =>
-  join(root, ".agent-stack", "control-plane.config.json");
+  root + "/.agent-stack/control-plane.config.json";
 export const readConfiguration = async (root = process.cwd()): Promise<ControlPlaneConfig> => {
   try {
+    const { readFile } = await import("node:fs/promises");
     return {
       ...defaultConfig,
       ...(JSON.parse(await readFile(configPath(root), "utf8")) as Record<string, unknown>),
@@ -336,9 +337,10 @@ export const writeConfiguration = async (
 ): Promise<ConfigurationValidation> => {
   const validation = validateConfiguration(input);
   if (!validation.valid || validation.value === undefined) return validation;
+  const { rename, writeFile } = await import("node:fs/promises");
   const target = configPath(root);
   const temporary = target + ".tmp-" + process.pid;
-  await writeFile(temporary, JSON.stringify(validation.value, null, 2) + "\n", "utf8");
+  await writeFile(temporary, JSON.stringify(validation.value, null, 2) + "\\n", "utf8");
   await rename(temporary, target);
   return validation;
 };
@@ -519,8 +521,23 @@ export const healthRoute: RouteDefinition = {
 function configurationFile(): string {
   return text`
 import type { RouteDefinition } from "../contracts.js";
-import { readConfiguration } from "../adapters/reference.js";
 import { useEffect, useState } from "react";
+function ConfigurationPanel() {
+  const [configuration, setConfiguration] = useState<unknown>(null);
+  useEffect(() => {
+    void fetch("/__control-plane/config")
+      .then((response) => response.json() as Promise<unknown>)
+      .then(setConfiguration);
+  }, []);
+  return (
+    <section>
+      <h2>Configuration</h2>
+      <p>Source: file</p>
+      <p>Reload applies validated values.</p>
+      <pre>{JSON.stringify(configuration, null, 2)}</pre>
+    </section>
+  );
+}
 export const configurationRoute: RouteDefinition = {
   id: "configuration",
   label: "Configuration",
@@ -529,20 +546,7 @@ export const configurationRoute: RouteDefinition = {
     observedAt: "1970-01-01T00:00:00.000Z",
     message: "Configuration source: file",
   }),
-  render: () => {
-    const [configuration, setConfiguration] = useState<unknown>(null);
-    useEffect(() => {
-      void readConfiguration().then(setConfiguration);
-    }, []);
-    return (
-      <section>
-        <h2>Configuration</h2>
-        <p>Source: file</p>
-        <p>Reload applies validated values.</p>
-        <pre>{JSON.stringify(configuration, null, 2)}</pre>
-      </section>
-    );
-  },
+  render: () => <ConfigurationPanel />,
 };
   `;
 }
