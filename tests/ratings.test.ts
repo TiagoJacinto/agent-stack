@@ -858,51 +858,32 @@ describe("hand-edited rating data", () => {
   });
 });
 
-describe("piped input that ends early", () => {
+describe("piped input is rejected", () => {
   it.each([["1\n8\n"], ["1\nbogus"], ["1\n\n\n\n"], [""]])(
-    "writes nothing after %j",
+    "never prompts or writes a project for %j",
     async (input) => {
       const workspace = await temporaryDirectory();
       const result = await runCli(["--name", "cut"], workspace, input);
 
       expect(result.code).toBe(1);
-      expect(result.stderr).toMatch(
-        /input ended before the project ratings questions were answered/i,
-      );
+      expect(result.stderr).toMatch(/interactive configuration requires a tty/i);
       expect(await readdir(workspace)).toEqual([]);
     },
   );
 
-  it("writes nothing when only the instruction question is unanswered", async () => {
-    const ratings = "1\n8\n\n\n\n";
-    const full = await runCli(
-      ["--name", "full"],
-      await temporaryDirectory(),
-      `${ratings}${"\n".repeat(40)}`,
-    );
-    const questions = occurrences(full.stdout, "Include ");
-    const workspace = await temporaryDirectory();
-    const result = await runCli(
-      ["--name", "cut"],
-      workspace,
-      `${ratings}${"\n".repeat(questions - 1)}`,
-    );
-
-    expect(result.code).toBe(1);
-    expect(await readdir(workspace)).toEqual([]);
-  });
-
-  it("does not merge", async () => {
+  it("does not merge from piped input", async () => {
     const project = await temporaryDirectory();
     const result = await runCli(["merge", project], project, "1\n8\n");
 
     expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/interactive configuration requires a tty/i);
     expect(await readdir(project)).toEqual([]);
   });
 
-  it("takes an explicit blank line as an answer", async () => {
+  it("rejects an explicit blank line as an answer", async () => {
     const result = await runCli(["--name", "blank"], await temporaryDirectory(), "1\n\n\n\n\n");
 
-    expect(result.code, result.stderr).toBe(0);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/interactive configuration requires a tty/i);
   });
 });
