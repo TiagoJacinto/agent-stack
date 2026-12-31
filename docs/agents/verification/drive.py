@@ -12,7 +12,7 @@ pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work)
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-    os.execvp("node", ["node", cli, "create", "--name", "probe", "--features", "vitest", "--package-manager", "bun"])
+    os.execvp("node", ["node", cli, "create", "--name", "probe"])
 def drain(duration):
     data = b""
     end = time.time() + duration
