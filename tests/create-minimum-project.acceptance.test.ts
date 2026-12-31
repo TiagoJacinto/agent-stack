@@ -1139,10 +1139,16 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     When("I merge Oxlint, ESLint, and Ultracite into that project", async () => {
       const project = requireState(generatedProject, "The project was not created.");
-      failedOutput = await runInteractive(
-        [resolve("dist/cli.js"), "merge", project],
+      failedOutput = await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "merge",
+          project,
+          "--no-interactive",
+          "--features",
+          "oxlint,eslint,ultracite",
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(["oxlint", "eslint", "ultracite"])),
       );
     });
 
@@ -1200,10 +1206,9 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     When("I merge the Minimum preset into that project again", async () => {
       const project = requireState(generatedProject, "The project was not created.");
-      failedOutput = await runInteractive(
-        [resolve("dist/cli.js"), "merge", project, "--preset", "minimum"],
+      failedOutput = await runCommand(
+        [resolve("dist/cli.js"), "merge", project, "--preset", "minimum", "--no-interactive"],
         requireState(workspace, "The workspace was not created."),
-        "",
       );
     });
 
@@ -1246,10 +1251,9 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
       When("I run the merge command for that project", async () => {
         const project = requireState(generatedProject, "The project was not created.");
-        failedOutput = await runInteractive(
-          [resolve("dist/cli.js"), "merge", project, "--preset", "minimum"],
+        failedOutput = await runCommand(
+          [resolve("dist/cli.js"), "merge", project, "--preset", "minimum", "--no-interactive"],
           requireState(workspace, "The workspace was not created."),
-          "",
         );
       });
 
