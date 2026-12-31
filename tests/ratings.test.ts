@@ -340,31 +340,11 @@ describe("rating options", () => {
 const manifestPath = ".agent-stack/manifest.json";
 
 async function cli(project: string, ...args: readonly string[]) {
-  await mkdir(join(project, "tests"), { recursive: true });
   await mkdir(join(project, "src"), { recursive: true });
   // Seed only a missing source file: a created project's src/index.ts is imported by its own tests.
   await writeFile(join(project, "src/index.ts"), "export const value = 1;\n", { flag: "wx" }).catch(
     () => undefined,
   );
-  await writeFile(
-    join(project, "tests/rating-smoke.test.ts"),
-    'import { test } from "vitest";\n\ntest("fixture", () => true);\n',
-  );
-  const packageJsonPath = join(project, "package.json");
-  try {
-    const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8")) as {
-      scripts?: Record<string, string>;
-    };
-    if (packageJson.scripts?.test?.includes("vitest")) {
-      await mkdir(join(project, "tests"), { recursive: true });
-      await writeFile(
-        join(project, "tests/rating-smoke.test.ts"),
-        'import { test } from "vitest";\n\ntest("fixture", () => true);\n',
-      );
-    }
-  } catch {
-    // Validation scenarios intentionally exercise projects without package.json.
-  }
   const result = await runCli(
     ["merge", project, "--no-interactive", "--package-manager", "bun", ...args],
     project,
@@ -398,11 +378,8 @@ describe("the manifest decides what a merge writes", () => {
     "leaves a symlinked AGENTS.md alone for %s %s, unless agent-context is selected",
     async (flag, value) => {
       const project = await temporaryDirectory();
-      await mkdir(join(project, "tests"), { recursive: true });
-      await writeFile(
-        join(project, "tests/rating-smoke.test.ts"),
-        "import { expect, test } from 'vitest';\ntest('fixture', () => expect(true).toBe(true));\n",
-      );
+      await mkdir(join(project, "src"), { recursive: true });
+      await writeFile(join(project, "src/index.ts"), "export const value = 1;\n");
       await writeFile(join(project, "CLAUDE.md"), "# rules\n");
       await symlink("CLAUDE.md", join(project, "AGENTS.md"));
       const result = await runCli(

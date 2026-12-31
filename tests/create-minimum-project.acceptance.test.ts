@@ -1133,6 +1133,8 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
       workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
       generatedProject = join(workspace, "repeat-project");
       await mkdir(generatedProject, { recursive: true });
+      await mkdir(join(generatedProject, "src"), { recursive: true });
+      await writeFile(join(generatedProject, "src/existing.ts"), "export const existing = true;\n");
       await run(
         process.execPath,
         [resolve("dist/cli.js"), "merge", generatedProject, "--preset", "minimum"],

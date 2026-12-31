@@ -132,6 +132,12 @@ function mergeJsonFile(
   const generated = parseJsonObject(relativePath, generatedContent);
   const conflicts: string[] = [];
   const merged = mergeJsonValue(existing, generated, relativePath, conflicts);
+  if (relativePath === "tsconfig.json" && isJsonObject(merged)) {
+    const compilerOptions = merged.compilerOptions;
+    if (isJsonObject(compilerOptions) && compilerOptions.paths !== undefined) {
+      compilerOptions.baseUrl ??= ".";
+    }
+  }
 
   return {
     content: `${JSON.stringify(merged, null, 2)}\n`,

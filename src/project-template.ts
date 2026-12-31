@@ -294,7 +294,14 @@ export function projectScripts(
     ...Object.fromEntries(
       names.map((name) => [
         name,
-        checks.flatMap(({ script, command }) => (script === name ? [command] : [])).join(" && "),
+        checks
+          .flatMap(({ script, command }) => (script === name ? [command] : []))
+          .map((command) =>
+            name === "test" && options?.tests === false && command === "vitest run"
+              ? "vitest run --passWithNoTests"
+              : command,
+          )
+          .join(" && "),
       ]),
     ),
     // Mutation testing is too slow for `check`, so it has a CI step of its own.
