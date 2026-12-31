@@ -56,10 +56,7 @@ export function projectFiles(
   // complete resolved project state. Stable project-level artifacts must be
   // rendered from the latter so repeating a merge is byte-identical.
   const projectSelection = whole;
-  const manifestSelection: FeatureSelection =
-    selection.mode === "preset"
-      ? { ...selection, features: whole.features, packageManager: whole.packageManager }
-      : { ...selection, features: whole.features, packageManager: whole.packageManager };
+  const manifestSelection: FeatureSelection = whole;
   const files: Record<string, string> = {
     "package.json": packageJson(projectName, projectSelection, { examples, scripts }),
     "tsconfig.json": tsconfig(projectSelection),
@@ -298,10 +295,7 @@ export function commandInventory(
   );
   return {
     packageScripts,
-    generatedCli: [
-      { name: "create", command: "create --name <name>" },
-      { name: "merge", command: "merge <path>" },
-    ],
+    generatedCli: [],
     documented: documentedNames.map((name) => packageScripts[name]!),
   };
 }

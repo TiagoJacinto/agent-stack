@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
 
 import { createFeatureSelection } from "../src/catalog.js";
 import {
@@ -8,6 +12,18 @@ import {
   resolutionSnapshot,
 } from "../src/manifest.js";
 import { commandInventory, projectFiles, projectScripts } from "../src/project-template.js";
+import { generateProject, mergeProject } from "../src/generator.js";
+import { selectNonInteractive } from "../src/cli.js";
+
+const temporaryDirectories: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    temporaryDirectories
+      .splice(0)
+      .map((directory) => rm(directory, { recursive: true, force: true })),
+  );
+});
 
 describe("manifest v2", () => {
   it("serializes the resolved selection and managed file hashes", () => {
@@ -57,6 +73,86 @@ describe("manifest v2", () => {
     expect(history).toHaveLength(20);
     expect(history[0]?.at).toBe("2026-01-02T00:00:00.000Z");
   });
+
+  it("preserves earlier requests and recomputes dependency reasons across a merge", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-manifest-"));
+    temporaryDirectories.push(workspace);
+    const directory = join(workspace, "project");
+    await generateProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["gitleaks", "vitest"]),
+    });
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["oxfmt"]),
+    });
+
+    const manifest = JSON.parse(
+      await readFile(join(directory, ".agent-stack/manifest.json"), "utf8"),
+    );
+    expect(manifest.selection.requested).toEqual(["gitleaks", "vitest", "oxfmt"]);
+    expect(manifest.selection.dependencies["github-actions"]).toEqual({ requiredBy: ["gitleaks"] });
+    expect(manifest.selection.dependencies).not.toHaveProperty("vitest");
+  });
+
+  it("records the CLI-injected Oxlint backend as Ultracite's dependency", () => {
+    const selection = selectNonInteractive(
+      {
+        command: "create",
+        targetDirectory: undefined,
+        name: undefined,
+        preset: undefined,
+        features: "ultracite",
+        packageManager: "pnpm",
+        nonInteractive: true,
+        ratings: {},
+        without: [],
+      },
+      ["ultracite"],
+    );
+    expect(selection.requested).toContain("oxlint");
+    expect(selection.features).toContain("oxlint");
+    const manifest = createManifest(selection as ReturnType<typeof createFeatureSelection>);
+    expect(manifest.selection.dependencies.oxlint).toEqual({ requiredBy: ["ultracite"] });
+  });
+
+  it("migrates a v1 no-op merge once and keeps the second merge idempotent", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-manifest-"));
+    temporaryDirectories.push(workspace);
+    const directory = join(workspace, "project");
+    await generateProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["vitest"]),
+    });
+    const current = JSON.parse(
+      await readFile(join(directory, ".agent-stack/manifest.json"), "utf8"),
+    );
+    await writeFile(
+      join(directory, ".agent-stack/manifest.json"),
+      `${JSON.stringify({ schemaVersion: 1, packageManager: "pnpm", features: current.features })}\n`,
+    );
+    await rm(join(directory, ".agent-stack/commands.json"));
+
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["vitest"]),
+    });
+    const migrated = JSON.parse(
+      await readFile(join(directory, ".agent-stack/manifest.json"), "utf8"),
+    );
+    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.resolutionHistory).toHaveLength(1);
+    expect(
+      JSON.parse(await readFile(join(directory, ".agent-stack/commands.json"), "utf8"))
+        .generatedCli,
+    ).toEqual([]);
+    const afterFirst = await readFile(join(directory, ".agent-stack/manifest.json"), "utf8");
+    await mergeProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["vitest"]),
+    });
+    expect(await readFile(join(directory, ".agent-stack/manifest.json"), "utf8")).toBe(afterFirst);
+  });
 });
 
 describe("command inventory", () => {
@@ -67,7 +163,7 @@ describe("command inventory", () => {
     expect(Object.keys(inventory.packageScripts)).toEqual(Object.keys(scripts));
     expect(inventory.packageScripts.dev?.longRunning).toBe(true);
     expect(inventory.documented.map(({ name }) => name)).toContain("check");
-    expect(inventory.generatedCli.map(({ name }) => name)).toEqual(["create", "merge"]);
+    expect(inventory.generatedCli).toEqual([]);
     const files = projectFiles("example", selection, { examples: true });
     expect(JSON.parse(files[".agent-stack/commands.json"]!)).toEqual(inventory);
     expect(files["README.md"]).toContain("pnpm check");

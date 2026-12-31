@@ -243,7 +243,7 @@ function selectPreset(value: string, packageManagerValue?: string) {
   );
 }
 
-function selectNonInteractive(
+export function selectNonInteractive(
   options: CliOptions,
   requestedFeatures: readonly OptionalFeatureId[],
 ) {
@@ -267,7 +267,7 @@ function selectNonInteractive(
   const selection = createFeatureSelection(requested, packageManager);
   if (requested.includes("ultracite") && !hasSelectedLinter(requested)) {
     const withDefaultBackend = createFeatureSelection([...requested, "oxlint"], packageManager);
-    return { ...withDefaultBackend, requested: selection.requested };
+    return withDefaultBackend;
   }
   return selection;
 }

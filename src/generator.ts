@@ -5,6 +5,7 @@ import {
   coreFeatures,
   featureCatalog,
   type FeatureId,
+  type OptionalFeatureId,
   type FeatureSelection,
   type PackageManager,
 } from "./catalog.js";
@@ -32,7 +33,7 @@ import {
   type RatingRecord,
 } from "./ratings.js";
 import { missingChecks } from "./scripts.js";
-import { normalizeManifest } from "./manifest.js";
+import { normalizeManifest, type ManifestV2 } from "./manifest.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -81,7 +82,17 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   const { selection } = options;
   const installed = await readInstalled(directory);
   const packageManager = installed?.packageManager ?? selection.packageManager;
-  const earlier = { ...selection, packageManager, features: installed?.features ?? [] };
+  const earlierRequested =
+    installed?.manifest.selection.requested.filter((feature) =>
+      featureCatalog.some(({ id }) => id === feature),
+    ) ?? [];
+  const typedEarlierRequested = earlierRequested as OptionalFeatureId[];
+  const earlier = {
+    ...selection,
+    packageManager,
+    requested: typedEarlierRequested,
+    features: installed?.features ?? [],
+  };
   const present = await readPackageEntries(directory);
   const removed = [
     ...removedFeatures(present, earlier),
@@ -99,6 +110,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   );
   const recorded: FeatureSelection = {
     ...earlier,
+    requested: [...new Set([...earlier.requested, ...selection.requested])] as OptionalFeatureId[],
     features: [...new Set([...earlier.features, ...selection.features])],
   };
   const whole: FeatureSelection = {
@@ -143,7 +155,9 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       removedFeatures(present, earlier).includes(feature),
   );
   const stableFiles =
-    hasNewFeature || (selection.mode === "features" && selection.rating !== undefined)
+    hasNewFeature ||
+    (selection.mode === "features" && selection.rating !== undefined) ||
+    installed?.schemaVersion !== 2
       ? files
       : Object.fromEntries(
           Object.entries(files).filter(
@@ -253,6 +267,8 @@ interface Installed {
   readonly features: readonly FeatureId[];
   readonly packageManager: PackageManager;
   readonly rating: RatingRecord | undefined;
+  readonly manifest: ManifestV2;
+  readonly schemaVersion: number;
 }
 
 async function readInstalled(directory: string): Promise<Installed | undefined> {
@@ -267,6 +283,8 @@ async function readInstalled(directory: string): Promise<Installed | undefined> 
     features: features.filter(isFeatureId),
     packageManager: manifest.packageManager === "bun" ? "bun" : "pnpm",
     rating: readRatingRecord(rawManifest),
+    manifest,
+    schemaVersion: typeof rawManifest.schemaVersion === "number" ? rawManifest.schemaVersion : 1,
   };
 }
 

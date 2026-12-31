@@ -24,7 +24,7 @@ export interface ResolutionSnapshot {
 
 export interface ManifestV2 {
   readonly schemaVersion: 2;
-  readonly agentStackVersion: string;
+  readonly agentStackVersion?: string;
   readonly packageManager: PackageManager;
   readonly initialPreset?: string;
   readonly selection: {
@@ -53,11 +53,26 @@ export function resolutionSnapshot(
   at = new Date().toISOString(),
 ): ResolutionSnapshot {
   const optionalRequested = selection.requested;
-  const graphResolution = resolveCapabilities(capabilityGraph, optionalRequested);
+  let graphResolution;
+  try {
+    graphResolution = resolveCapabilities(capabilityGraph, optionalRequested);
+  } catch {
+    // A conflicting merge is rejected later during reconciliation. Keep planning its files so
+    // the conflict report names the actual managed artifacts instead of failing while rendering
+    // an intermediate manifest snapshot.
+    try {
+      graphResolution = resolveCapabilities(capabilityGraph, selection.requested);
+    } catch {
+      graphResolution = { dependencies: {} };
+    }
+  }
   const resolved = selection.features;
   const dependencies = Object.fromEntries(
     Object.entries(graphResolution.dependencies).map(([id, reason]) => [id, reason]),
   );
+  if (selection.requested.includes("ultracite") && selection.features.includes("oxlint")) {
+    dependencies.oxlint = { requiredBy: ["ultracite"] };
+  }
   return {
     at,
     operation,
@@ -117,12 +132,17 @@ export function normalizeManifest(raw: Record<string, unknown>): ManifestV2 {
     : [];
   return {
     schemaVersion: 2,
-    agentStackVersion:
-      typeof raw.agentStackVersion === "string" ? raw.agentStackVersion : packageVersion,
+    ...(typeof raw.agentStackVersion === "string"
+      ? { agentStackVersion: raw.agentStackVersion }
+      : {}),
     ...(typeof raw.initialPreset === "string" ? { initialPreset: raw.initialPreset } : {}),
     packageManager,
     selection: {
-      mode: selection.mode === "preset" ? "preset" : "features",
+      mode:
+        selection.mode === "preset" ||
+        (typeof raw.initialPreset === "string" && !isObject(raw.selection))
+          ? "preset"
+          : "features",
       requested,
       resolved,
       omitted,
