@@ -296,6 +296,28 @@ describe("rating options", () => {
     expect(result.stdout).not.toContain("?");
   });
 
+  it("records a declined instruction suggestion, with flags and no prompts", async () => {
+    const workspace = await temporaryDirectory();
+    const result = await runCli(
+      [
+        "--name",
+        "declined",
+        "--no-interactive",
+        "--danger",
+        "8",
+        "--without",
+        "independent review",
+      ],
+      workspace,
+    );
+
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain(
+      "- independent review: declined (danger 8), an agent instruction that no check enforces",
+    );
+    expect(result.stdout).not.toContain("independent review: added");
+  });
+
   it("refuses to prompt without a terminal, and writes nothing", async () => {
     const workspace = await temporaryDirectory();
     const result = await runCli(["--name", "rejected"], workspace, "\n".repeat(30));
