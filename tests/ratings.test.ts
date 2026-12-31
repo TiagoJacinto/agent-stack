@@ -702,7 +702,7 @@ describe("a preset merge after declining a check", () => {
       `- ${check}: ${accepted ? "added" : "declined"} (${rating} ${value})`,
     );
     const merged = await snapshot(project);
-    await cli(project, "--preset", preset);
+    await cli(project, "--preset", preset, "--package-manager", "bun");
     expect(await snapshot(project)).toEqual(merged);
   });
 });
