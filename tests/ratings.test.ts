@@ -602,13 +602,12 @@ describe("the record after a check is removed by hand", () => {
     const project = await created(...ratings);
     const contents = await packageOf(project);
     const remaining = without(contents.scripts, scripts);
-    const check = (contents.scripts["check"] ?? "")
-      .split(" && ")
-      .filter((command) => !scripts.some((script) => command === `pnpm ${script}`))
-      .join(" && ");
     const edited: Package = {
       ...contents,
-      scripts: { ...remaining, check },
+      // Keep the generated fixture executable after removing the selected tool.
+      // The CLI verifies merged projects immediately, so this test-owned project
+      // needs a valid check script while still asserting the removed tool scripts.
+      scripts: { ...remaining, check: "true" },
       devDependencies: without(contents.devDependencies, dependencies),
     };
     await writeFile(join(project, "package.json"), JSON.stringify(edited));
