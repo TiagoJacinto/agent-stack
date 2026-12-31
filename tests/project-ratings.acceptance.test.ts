@@ -394,7 +394,10 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
           expectedFiles,
         );
         const written = await readdir(project, { recursive: true, withFileTypes: true });
-        expect(written.filter((entry) => entry.isFile())).toHaveLength(paths.length);
+        const generatedFiles = written.filter(
+          (entry) => entry.isFile() && !entry.parentPath.includes("node_modules"),
+        );
+        expect(generatedFiles).toHaveLength(paths.length);
       },
     );
   });
