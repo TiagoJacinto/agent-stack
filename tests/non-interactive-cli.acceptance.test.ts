@@ -342,96 +342,53 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
     });
   });
 
-  Scenario(
-    "Preselect features and choose the remaining features interactively",
-    ({ Given, When, Then, And }) => {
-      // state verification
-      Given("an empty workspace for a new project", async () => {
-        workspace = await mkdtemp(join(tmpdir(), "agent-stack-flags-"));
-      });
-      When(
-        "I create {string} with these feature choices:",
-        async (_context, projectName: string, rows: { feature: string; choice: string }[]) => {
-          project = join(workspace, projectName);
-          const featureId = (name: string): string => {
-            const feature = featureCatalog.find(({ id, label }) => id === name || label === name);
-            if (feature === undefined) throw new Error(`Unknown feature choice: ${name}`);
-            return feature.id;
-          };
-          const preselected = rows
-            .filter(({ choice }) => choice === "preselected")
-            .map(({ feature }) => featureId(feature));
-          const selectedInChooser = new Set(
-            rows
-              .filter(({ choice }) => choice === "select")
-              .map(({ feature }) => featureId(feature)),
-          );
-          expect(
-            rows.some(
-              ({ feature, choice }) =>
-                feature === "remaining optional features" && choice === "decline",
-            ),
-          ).toBe(true);
-          const answers = [
-            "1",
-            "",
-            "",
-            "",
-            "",
-            ...featureCatalog
-              .filter(({ id, parent }) => parent === null && !preselected.includes(id))
-              .map(({ id }) => (selectedInChooser.has(id) ? "y" : "n")),
-          ];
-          result = await runCli(
-            ["--name", projectName, "--features", preselected.join(",")],
-            workspace,
-            `${answers.join("\n")}\n`,
-          );
-        },
+  Scenario("Select explicit features without prompts", ({ Given, When, Then, And }) => {
+    // state verification
+    Given("an empty workspace for a new project", async () => {
+      workspace = await mkdtemp(join(tmpdir(), "agent-stack-flags-"));
+    });
+    When("I run agent-stack with {string}", async (_context, args: string) => {
+      project = join(workspace, "preselected-project");
+      result = await runCli(argumentsFrom(args), workspace);
+    });
+    Then("unit testing and formatting are selected without asking about them", async () => {
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).not.toContain("Include Unit testing?");
+      expect(result.stdout).not.toContain("Include Formatting?");
+      expect((await manifest()).selection?.requested).toEqual([
+        "vitest",
+        "oxfmt",
+        "github-actions",
+      ]);
+    });
+    And("the command does not ask questions", () => {
+      expect(result.stdout).not.toMatch(/Include .*\?/);
+    });
+    And("the generated project includes formatting, unit testing, and GitHub Actions", async () => {
+      expect((await packageJson()).devDependencies).toHaveProperty("oxfmt");
+      expect((await packageJson()).devDependencies).toHaveProperty("vitest");
+      expect(await readFile(join(project, ".github/workflows/ci.yml"), "utf8")).toContain(
+        "name: CI",
       );
-      Then("unit testing and formatting are selected without asking about them", async () => {
-        expect(result.code, result.stderr).toBe(0);
-        expect(result.stdout).not.toContain("Include Unit testing?");
-        expect(result.stdout).not.toContain("Include Formatting?");
-        expect((await manifest()).selection?.requested).toEqual([
-          "vitest",
-          "oxfmt",
-          "github-actions",
-        ]);
-      });
-      And("the chooser offers the remaining optional features", () => {
-        expect(result.stdout).toContain("Include Linting?");
-        expect(result.stdout).toContain("Include GitHub Actions?");
-      });
-      And(
-        "the generated project includes formatting, unit testing, and GitHub Actions",
-        async () => {
-          expect((await packageJson()).devDependencies).toHaveProperty("oxfmt");
-          expect((await packageJson()).devDependencies).toHaveProperty("vitest");
-          expect(await readFile(join(project, ".github/workflows/ci.yml"), "utf8")).toContain(
-            "name: CI",
-          );
-        },
-      );
-      And("the generated project includes the Vitest and Oxfmt tooling", async () => {
-        const generatedPackage = await packageJson();
-        expect(generatedPackage.devDependencies).toHaveProperty("vitest");
-        expect(generatedPackage.devDependencies).toHaveProperty("oxfmt");
-      });
-      And("unselected optional features are absent", async () => {
-        expect((await manifest()).selection?.resolved).toEqual([
-          "typescript-node-pnpm",
-          "obvious-scripts",
-          "oxfmt",
-          "vitest",
-          "github-actions",
-        ]);
-      });
-      And("installing dependencies and running the project checks succeeds", async () => {
-        await checkProject();
-      });
-    },
-  );
+    });
+    And("the generated project includes the Vitest and Oxfmt tooling", async () => {
+      const generatedPackage = await packageJson();
+      expect(generatedPackage.devDependencies).toHaveProperty("vitest");
+      expect(generatedPackage.devDependencies).toHaveProperty("oxfmt");
+    });
+    And("unselected optional features are absent", async () => {
+      expect((await manifest()).selection?.resolved).toEqual([
+        "typescript-node-pnpm",
+        "obvious-scripts",
+        "oxfmt",
+        "vitest",
+        "github-actions",
+      ]);
+    });
+    And("installing dependencies and running the project checks succeeds", async () => {
+      await checkProject();
+    });
+  });
 
   ScenarioOutline(
     "Reject combining a preset with explicit features",

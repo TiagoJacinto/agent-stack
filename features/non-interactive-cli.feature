@@ -91,16 +91,11 @@ Feature: Configure an agent stack project without prompts
     And the generated project uses Oxlint with Ultracite's core rules
     And installing dependencies and running the project checks succeeds
 
-  Scenario: Preselect features and choose the remaining features interactively
+  Scenario: Select explicit features without prompts
     Given an empty workspace for a new project
-    When I create "preselected-project" with these feature choices:
-      | feature                      | choice      |
-      | vitest                       | preselected |
-      | oxfmt                        | preselected |
-      | GitHub Actions               | select      |
-      | remaining optional features | decline     |
+    When I run agent-stack with "--name preselected-project --no-interactive --features vitest,oxfmt,github-actions"
     Then unit testing and formatting are selected without asking about them
-    And the chooser offers the remaining optional features
+    And the command does not ask questions
     And the generated project includes formatting, unit testing, and GitHub Actions
     And the generated project includes the Vitest and Oxfmt tooling
     And unselected optional features are absent
