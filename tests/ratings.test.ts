@@ -342,7 +342,10 @@ async function cli(project: string, ...args: readonly string[]) {
   } catch {
     // Validation scenarios intentionally exercise projects without package.json.
   }
-  const result = await runCli(["merge", project, "--no-interactive", ...args], project);
+  const result = await runCli(
+    ["merge", project, "--no-interactive", "--package-manager", "bun", ...args],
+    project,
+  );
   expect(result.code, result.stderr).toBe(0);
   return result;
 }
@@ -369,6 +372,11 @@ describe("the manifest decides what a merge writes", () => {
     "leaves a symlinked AGENTS.md alone for %s %s, unless agent-context is selected",
     async (flag, value) => {
       const project = await temporaryDirectory();
+      await mkdir(join(project, "tests"), { recursive: true });
+      await writeFile(
+        join(project, "tests/rating-smoke.test.ts"),
+        "import { expect, test } from 'vitest';\ntest('fixture', () => expect(true).toBe(true));\n",
+      );
       await writeFile(join(project, "CLAUDE.md"), "# rules\n");
       await symlink("CLAUDE.md", join(project, "AGENTS.md"));
       const result = await runCli(["merge", project, "--no-interactive", flag, value], project);
