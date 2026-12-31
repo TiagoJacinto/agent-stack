@@ -1275,10 +1275,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
       And("I select these features:", async (_context, rows: { feature: string }[]) => {
         const project = requireState(generatedProject, "The project was not named.");
-        const result = await runInteractive(
-          [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+        const result = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            project.slice(project.lastIndexOf("/") + 1),
+            "--no-interactive",
+            "--features",
+            rows.map(({ feature }) => feature).join(","),
+          ],
           requireState(workspace, "The workspace was not created."),
-          featureInput(new Set(rows.map(({ feature }) => feature))),
         );
         expect(result.code).toBe(0);
       });
@@ -1340,10 +1347,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
         const project = requireState(generatedProject, "The project was not named.");
         const compilerFeature =
           compiler === "Babel" ? "react-compiler-babel" : "react-compiler-oxc";
-        const result = await runInteractive(
-          [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+        const result = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            project.slice(project.lastIndexOf("/") + 1),
+            "--no-interactive",
+            "--features",
+            `vite-react,${compilerFeature}`,
+          ],
           requireState(workspace, "The workspace was not created."),
-          featureInput(new Set(["vite-react", compilerFeature])),
         );
         expect(result.code, result.stderr + result.stdout).toBe(0);
       });
@@ -1447,10 +1461,19 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
       And("I choose Bun with Vite + React, Vitest, and the Oxc React Compiler", async () => {
         const project = requireState(generatedProject, "The project was not named.");
-        const result = await runInteractive(
-          [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+        const result = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            project.slice(project.lastIndexOf("/") + 1),
+            "--no-interactive",
+            "--features",
+            "vite-react,vitest,react-compiler-oxc",
+            "--package-manager",
+            "bun",
+          ],
           requireState(workspace, "The workspace was not created."),
-          featureInput(new Set(["vite-react", "vitest", "react-compiler-oxc"]), undefined, "2"),
         );
         expect(result.code).toBe(0);
       });
