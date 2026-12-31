@@ -327,7 +327,7 @@ async function cli(project: string, ...args: readonly string[]) {
   await writeFile(join(project, "src/index.ts"), "export const value = 1;\n");
   await writeFile(
     join(project, "tests/rating-smoke.test.ts"),
-    "import { expect, test } from 'vitest';\ntest('fixture', () => expect(true).toBe(true));\n",
+    'import { expect, test } from "vitest";\ntest("fixture", () => expect(true).toBe(true));\n',
   );
   const packageJsonPath = join(project, "package.json");
   try {
@@ -338,7 +338,7 @@ async function cli(project: string, ...args: readonly string[]) {
       await mkdir(join(project, "tests"), { recursive: true });
       await writeFile(
         join(project, "tests/rating-smoke.test.ts"),
-        "import { expect, test } from 'vitest';\ntest('fixture', () => expect(true).toBe(true));\n",
+        'import { expect, test } from "vitest";\ntest("fixture", () => expect(true).toBe(true));\n',
       );
     }
   } catch {
