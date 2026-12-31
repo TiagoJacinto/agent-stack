@@ -176,8 +176,10 @@ function checkFiles(selection: FeatureSelection): Readonly<Record<string, string
 }
 
 function exampleFiles(selection: FeatureSelection): Readonly<Record<string, string>> {
-  if (has(selection, "control-plane-template")) return {};
   const vitest = has(selection, "vitest");
+  if (has(selection, "control-plane-template")) {
+    return vitest ? { "tests/index.test.ts": controlPlaneExampleTest() } : {};
+  }
   return {
     ...selectedStarters([
       [has(selection, "strict-types"), "src/ids.ts"],
@@ -190,6 +192,18 @@ function exampleFiles(selection: FeatureSelection): Readonly<Record<string, stri
     ]),
     ...(vitest ? { "tests/index.test.ts": exampleTest(selection) } : {}),
   };
+}
+
+function controlPlaneExampleTest(): string {
+  return text`
+    import { expect, it } from "vitest";
+
+    import { routeRegistry } from "../src/control-plane/route-registry.js";
+
+    it("registers the selected control-plane routes", () => {
+      expect(routeRegistry).toBeDefined();
+    });
+  `;
 }
 
 function selectedStarters(
@@ -385,6 +399,7 @@ function packageJson(
   if (has(selection, "strict-lint")) devDependencies["oxlint-tsgolint"] = "^7.1.2000";
   if (has(selection, "eslint")) {
     devDependencies.eslint = "^10.9.1";
+    devDependencies["@typescript-eslint/parser"] = "^8.69.0";
     if (has(selection, "ultracite")) {
       Object.assign(devDependencies, eslintSupportDependencies);
     }
@@ -560,6 +575,17 @@ function viteConfig(selection: FeatureSelection): string {
         '  name: "control-plane-config",',
         "  configureServer(server) {",
         '    server.middlewares.use("/__control-plane/config", async (request, response, next) => {',
+        '      if (request.method === "GET") {',
+        "        try {",
+        '          const { readConfiguration } = await import("./src/control-plane/adapters/reference.js");',
+        '          response.setHeader("content-type", "application/json");',
+        "          response.end(JSON.stringify(await readConfiguration()));",
+        "        } catch {",
+        "          response.statusCode = 500;",
+        '          response.end(JSON.stringify({ error: "Configuration is unavailable." }));',
+        "        }",
+        "        return;",
+        "      }",
         '      if (request.method !== "POST") {',
         "        next();",
         "        return;",
@@ -599,7 +625,18 @@ function viteConfig(selection: FeatureSelection): string {
 }
 
 function eslintConfig(selection: FeatureSelection): string {
-  if (!has(selection, "ultracite")) return "export default [];\n";
+  if (!has(selection, "ultracite")) {
+    return text`
+      import tsParser from "@typescript-eslint/parser";
+
+      export default [
+        {
+          files: ["**/*.{ts,tsx}"],
+          languageOptions: { parser: tsParser },
+        },
+      ];
+    `;
+  }
 
   return ['import core from "ultracite/eslint/core";', "", "export default core;", ""].join("\n");
 }
