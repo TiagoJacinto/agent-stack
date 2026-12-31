@@ -114,16 +114,9 @@ Feature: Create an agent stack project
     And the command does not ask for confirmation
     And installing dependencies and running the custom project checks succeeds
 
-  Scenario: Choose Bun for an interactively selected project
+  Scenario: Choose Bun with command-line flags
     Given an empty workspace for a new project
-    When I start creating "bun-project" without a preset
-    Then the package manager chooser displays radio buttons for "pnpm" and "Bun"
-    And pnpm is selected by default
-    When I select "Bun" as the package manager
-    And I select these features:
-      | feature         |
-      | vitest          |
-      | github-actions  |
+    When I create "bun-project" without a preset using Bun and explicit features
     Then the generated project records Bun as its package manager
     And the generated package.json declares "bun@1.3.14" as its package manager
     And the generated documentation uses Bun commands

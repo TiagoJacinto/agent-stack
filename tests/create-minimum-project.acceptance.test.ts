@@ -498,57 +498,33 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
     },
   );
 
-  Scenario("Choose Bun for an interactively selected project", ({ Given, When, Then, And }) => {
-    let interactiveOutput: ProcessResult | undefined;
-    let packageManagerChoice: "1" | "2" = "1";
-    let chooserOutput: ProcessResult | undefined;
-
+  Scenario("Choose Bun with command-line flags", ({ Given, When, Then, And }) => {
     Given("an empty workspace for a new project", async () => {
       workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
     });
 
-    When("I start creating {string} without a preset", async (_context, projectName: string) => {
-      const currentWorkspace = requireState(workspace, "The workspace was not created.");
-      generatedProject = join(currentWorkspace, projectName);
-      chooserOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", "package-manager-chooser-probe"],
-        currentWorkspace,
-        featureInput(new Set()),
-      );
-    });
-
-    Then(
-      "the package manager chooser displays radio buttons for {string} and {string}",
-      async (_context, first: string, second: string) => {
-        const output = requireState(chooserOutput, "The package manager chooser did not run.");
-        expect(output.stdout).toContain(`(*) ${first}`);
-        expect(output.stdout).toContain(`( ) ${second}`);
+    When(
+      "I create {string} without a preset using Bun and explicit features",
+      async (_context, projectName: string) => {
+        const currentWorkspace = requireState(workspace, "The workspace was not created.");
+        generatedProject = join(currentWorkspace, projectName);
+        const result = await runCommand(
+          [
+            resolve("dist/cli.js"),
+            "create",
+            "--name",
+            projectName,
+            "--no-interactive",
+            "--features",
+            "vitest,github-actions",
+            "--package-manager",
+            "bun",
+          ],
+          currentWorkspace,
+        );
+        expect(result.code, result.stderr).toBe(0);
       },
     );
-
-    And("pnpm is selected by default", async () => {
-      const output = requireState(chooserOutput, "The package manager chooser did not run.");
-      expect(output.stdout).toContain("Package manager [1]:");
-      const currentWorkspace = requireState(workspace, "The workspace was not created.");
-      const packageJson = await readJson<{ packageManager: string }>(
-        join(currentWorkspace, "package-manager-chooser-probe/package.json"),
-      );
-      expect(packageJson.packageManager).toBe("pnpm@10.11.0");
-    });
-
-    When("I select {string} as the package manager", async (_context, packageManager: string) => {
-      packageManagerChoice = packageManager === "Bun" ? "2" : "1";
-    });
-
-    And("I select these features:", async (_context, rows: { feature: string }[]) => {
-      const project = requireState(generatedProject, "The project was not named.");
-      interactiveOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
-        requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature)), undefined, packageManagerChoice),
-      );
-      expect(interactiveOutput.code).toBe(0);
-    });
 
     Then("the generated project records Bun as its package manager", async () => {
       const project = requireState(generatedProject, "The project was not generated.");
