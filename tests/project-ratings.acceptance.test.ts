@@ -157,27 +157,6 @@ async function includes(project: string, name: string): Promise<boolean> {
   return (await readFile(join(project, "AGENTS.md"), "utf8")).toLowerCase().includes(name);
 }
 
-const promptsIn = (stdout: string): string[] =>
-  [...stdout.matchAll(/[^\n:\]]*\[[^\]\n]*\]: /g)].map(([prompt]) => prompt.trim());
-
-// The CLI reads piped answers in order, so replay until every prompt has the answer chosen for it.
-// This keeps the scenarios independent of where the rating questions appear.
-async function converse(
-  workspace: string,
-  name: string,
-  answer: (prompt: string) => string,
-  attempt = 0,
-  answers: readonly string[] = [],
-): Promise<{ result: Result; project: string }> {
-  const cwd = await mkdtemp(join(workspace, "run-"));
-  const result = await run(["--name", name], cwd, `${answers.join("\n")}\n`);
-  const next = promptsIn(result.stdout).map(answer);
-  if (attempt >= 8 || JSON.stringify(next) === JSON.stringify(answers)) {
-    return { result, project: join(cwd, name) };
-  }
-  return converse(workspace, name, answer, attempt + 1, next);
-}
-
 describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, AfterEachScenario }) => {
   let workspace: string;
   let project: string;
