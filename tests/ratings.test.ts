@@ -327,11 +327,8 @@ async function cli(project: string, ...args: readonly string[]) {
     const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8")) as {
       scripts?: Record<string, string>;
     };
-    if (
-      packageJson.scripts?.test?.includes("vitest") &&
-      !(await readdir(project)).includes("tests")
-    ) {
-      await mkdir(join(project, "tests"));
+    if (packageJson.scripts?.test?.includes("vitest")) {
+      await mkdir(join(project, "tests"), { recursive: true });
       await writeFile(
         join(project, "tests/rating-smoke.test.ts"),
         "import { expect, test } from 'vitest';\ntest('fixture', () => expect(true).toBe(true));\n",
