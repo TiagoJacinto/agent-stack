@@ -622,10 +622,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
     });
 
@@ -650,10 +657,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
     });
 
@@ -694,10 +708,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      interactiveOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      interactiveOutput = await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
     });
 
@@ -745,10 +766,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      const result = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      const result = await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
       expect(result.code).toBe(0);
     });
@@ -1369,10 +1397,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     And("I select these features:", async (_context, rows: { feature: string }[]) => {
       const project = requireState(generatedProject, "The project was not named.");
-      failedOutput = await runInteractive(
-        [resolve("dist/cli.js"), "create", "--name", project.slice(project.lastIndexOf("/") + 1)],
+      failedOutput = await runCommand(
+        [
+          resolve("dist/cli.js"),
+          "create",
+          "--name",
+          project.slice(project.lastIndexOf("/") + 1),
+          "--no-interactive",
+          "--features",
+          rows.map(({ feature }) => feature).join(","),
+        ],
         requireState(workspace, "The workspace was not created."),
-        featureInput(new Set(rows.map(({ feature }) => feature))),
       );
     });
 
