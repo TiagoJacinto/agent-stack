@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
 import { createInterface } from "node:readline/promises";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { stdin, stdout } from "node:process";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { ensureTargetDirectoryIsEmpty, generateProject, mergeProject } from "./generator.js";
@@ -13,6 +14,7 @@ import {
   featureCatalog,
   linterFeatures,
   packageManagers,
+  packageManagerVersions,
   type PackageManager,
   presetSelection,
   presets,
@@ -33,7 +35,6 @@ import {
   type Suggestion,
   type SuggestionId,
 } from "./ratings.js";
-import { runConfigurator } from "./configurator.js";
 
 const require = createRequire(import.meta.url);
 const packageVersion = readPackageVersion(require("../package.json"));
@@ -73,8 +74,8 @@ async function main(): Promise<void> {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
     stdout.write(
       "Usage: create-better-agent-stack [create|merge] [directory] [options]\n\n" +
-        "Interactive commands open a one-screen terminal configurator. It does not work well in every terminal. Non-TTY commands require flags and never prompt.\n" +
-        "If the screen looks wrong, cancel and rerun with --no-interactive plus --preset or --features.\n" +
+        "Interactive commands open a one-screen OpenTUI configurator on Bun (>=1.3.14). Non-TTY commands require flags and never prompt.\n" +
+        "Flag-only use stays available on Node (>=24). If the screen looks wrong, cancel and rerun with --no-interactive plus --preset or --features.\n" +
         "Options: --name <name> --preset <minimum|low|medium|high|maximum> --features <ids> --package-manager <pnpm|bun> --no-interactive\n" +
         "Ratings: --danger --complexity --vagueness --exposure --without <ids>\n",
     );
@@ -87,40 +88,35 @@ async function main(): Promise<void> {
   let options = parseArguments(process.argv.slice(2));
   const preselectedFeatures =
     options.features === undefined ? [] : parseFeatureList(options.features);
-  // Interactively, an unrated rating can still be answered, unless a preset skips the questions.
-  const unasked =
-    options.nonInteractive || options.preset !== undefined
-      ? []
-      : ratingNames.filter((name) => options.ratings[name] === undefined);
-  checkDeclined(options.without, options.ratings, preselectedFeatures, unasked);
   if (
     !options.nonInteractive &&
     !stdin.isTTY &&
     (options.preset !== undefined ||
       options.features !== undefined ||
-      Object.keys(options.ratings).length > 0)
+      Object.keys(options.ratings).length > 0 ||
+      options.without.length > 0)
   ) {
     options = { ...options, nonInteractive: true };
   }
+  // Interactively, an unrated rating can still be answered, unless a preset skips the questions.
+  const unasked =
+    options.nonInteractive || options.preset !== undefined || !stdin.isTTY
+      ? []
+      : ratingNames.filter((name) => options.ratings[name] === undefined);
+  checkDeclined(options.without, options.ratings, preselectedFeatures, unasked);
   if (!options.nonInteractive && !stdin.isTTY) {
     throw new Error("Interactive configuration requires a TTY. Use --no-interactive with flags.");
   }
   const needsInput =
-    !options.nonInteractive &&
-    (options.command === "create"
-      ? options.name === undefined || options.preset === undefined
-      : options.targetDirectory === undefined || options.preset === undefined);
+    !options.nonInteractive && options.command === "merge" && options.targetDirectory === undefined;
   const input = await createInputReader(needsInput);
 
   try {
-    const projectName =
-      options.command === "create"
-        ? (options.name ?? (await input.ask("Project name: ")).trim())
-        : undefined;
+    let projectName = options.command === "create" ? options.name : undefined;
     if (projectName !== undefined) validateProjectName(projectName);
     let targetDirectory =
       options.command === "create"
-        ? resolve(projectName ?? "")
+        ? resolve(projectName ?? "my-project")
         : (options.targetDirectory ??
           (options.nonInteractive ? undefined : (await input.ask("Project directory: ")).trim()));
     if (targetDirectory === undefined || targetDirectory.length === 0) {
@@ -130,12 +126,17 @@ async function main(): Promise<void> {
     let ratings = options.ratings;
     let declined: ReadonlySet<SuggestionId> = new Set(options.without);
     if (options.nonInteractive) {
+      if (options.command === "create" && projectName === undefined) {
+        throw new Error("--name is required when creating a project non-interactively.");
+      }
       const requestedSelection = selectNonInteractive(options, preselectedFeatures);
       selection = await confirmSelectionWarnings(input, requestedSelection, true);
       if (options.command === "create") {
         await ensureTargetDirectoryIsEmpty(targetDirectory);
       }
     } else {
+      await ensureInteractiveRuntime();
+      const { runConfigurator } = await import("./configurator.js");
       const configured = await runConfigurator({
         command: options.command,
         name: projectName,
@@ -148,13 +149,16 @@ async function main(): Promise<void> {
       });
       ratings = configured.ratings;
       const requestedSelection = configured.selection;
-      targetDirectory =
-        options.command === "create"
-          ? resolve(configured.targetDirectory)
-          : configured.targetDirectory;
-      if (options.command === "create") await ensureTargetDirectoryIsEmpty(targetDirectory);
+      if (options.command === "create") {
+        projectName = configured.targetDirectory;
+        validateProjectName(projectName);
+        targetDirectory = resolve(projectName);
+        await ensureTargetDirectoryIsEmpty(targetDirectory);
+      } else {
+        targetDirectory = configured.targetDirectory;
+      }
       declined = new Set(options.without);
-      selection = await confirmSelectionWarnings(input, requestedSelection, false);
+      selection = requestedSelection;
     }
     const rating = ratingRecord(ratings, selection.features, declined);
     if (selection.mode === "features") selection = { ...selection, rating };
@@ -187,12 +191,35 @@ async function main(): Promise<void> {
 }
 
 async function installAndCheck(directory: string, packageManager: PackageManager): Promise<void> {
-  const command = packageManager === "bun" ? "bun" : "pnpm";
-  // Merge has just edited package.json. A frozen lockfile, the CI default, cannot match yet.
-  const installArgs = command === "pnpm" ? ["install", "--no-frozen-lockfile"] : ["install"];
   try {
-    await executeFile(command, installArgs, { cwd: directory, timeout: 120_000, encoding: "utf8" });
-    await executeFile(command, ["check"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
+    if (packageManager === "bun") {
+      await executeFile("bun", ["install"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
+      await executeFile("bun", ["check"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
+      return;
+    }
+    try {
+      // Merge has just edited package.json. A frozen lockfile, the CI default, cannot match yet.
+      await executeFile("pnpm", ["install", "--no-frozen-lockfile"], {
+        cwd: directory,
+        timeout: 120_000,
+        encoding: "utf8",
+      });
+      await executeFile("pnpm", ["check"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
+    } catch (error) {
+      if (!isMissingExecutable(error)) throw error;
+      // The release runner has Node and no pnpm.
+      const pnpm = `pnpm@${packageManagerVersions.pnpm}`;
+      await executeFile("npm", ["exec", "--yes", pnpm, "--", "install", "--no-frozen-lockfile"], {
+        cwd: directory,
+        timeout: 120_000,
+        encoding: "utf8",
+      });
+      await executeFile("npm", ["exec", "--yes", pnpm, "--", "check"], {
+        cwd: directory,
+        timeout: 120_000,
+        encoding: "utf8",
+      });
+    }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const stderr = commandErrorText(error);
@@ -200,6 +227,15 @@ async function installAndCheck(directory: string, packageManager: PackageManager
       `Generated project verification failed after install/check: ${detail}${stderr === "" ? "" : `\n${stderr}`}`,
     );
   }
+}
+
+function isMissingExecutable(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR")
+  );
 }
 
 function commandErrorText(error: unknown): string {
@@ -300,6 +336,43 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
     ratings,
     without,
   };
+}
+
+function bunVersion(): string | undefined {
+  return (globalThis as { Bun?: { version?: string } }).Bun?.version;
+}
+
+function bunMeetsMinimum(version: string): boolean {
+  const parse = (value: string): number[] =>
+    value.split(".").map((part) => Number.parseInt(part, 10) || 0);
+  const current = parse(version);
+  const minimum = parse("1.3.14");
+  for (let index = 0; index < 3; index += 1) {
+    const left = current[index] ?? 0;
+    const right = minimum[index] ?? 0;
+    if (left !== right) return left > right;
+  }
+  return true;
+}
+
+async function ensureInteractiveRuntime(): Promise<void> {
+  const version = bunVersion();
+  if (version !== undefined) {
+    if (!bunMeetsMinimum(version)) {
+      throw new Error(
+        `Interactive configuration requires Bun >= 1.3.14 (found ${version}). Use --no-interactive with flags.`,
+      );
+    }
+    return;
+  }
+  const cliPath = fileURLToPath(import.meta.url);
+  const launched = spawnSync("bun", [cliPath, ...process.argv.slice(2)], { stdio: "inherit" });
+  if (launched.error !== undefined) {
+    throw new Error(
+      "Interactive configuration requires Bun >= 1.3.14. Use --no-interactive with flags.",
+    );
+  }
+  process.exit(launched.status ?? 1);
 }
 
 function validateProjectName(name: string): void {

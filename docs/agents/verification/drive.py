@@ -7,13 +7,21 @@ repo, evidence = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 cli = os.path.join(repo, "dist/cli.js")
 work = tempfile.mkdtemp(prefix="agent-stack-verification-")
 help_run = subprocess.run(["node", cli, "--help"], capture_output=True, text=True, timeout=30)
+version_run = subprocess.run(["node", cli, "--version"], capture_output=True, text=True, timeout=30)
+
+
+def set_size(fd, rows, cols):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
 
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work)
     os.environ["TERM"] = "xterm-256color"
-    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-    os.execvp("node", ["node", cli, "create", "--name", "probe"])
+    set_size(0, 24, 80)
+    os.execvp("bun", ["bun", cli, "create", "--name", "probe"])
+
+
 def drain(duration):
     data = b""
     end = time.time() + duration
@@ -21,27 +29,39 @@ def drain(duration):
         if not select.select([fd], [], [], 0.05)[0]:
             continue
         try:
-            data += os.read(fd, 16384)
+            chunk = os.read(fd, 16384)
         except OSError:
             break
+        if not chunk:
+            break
+        data += chunk
     return data
 
+
 def render(data, rows=24, cols=80):
-    """Paint escape-coded terminal output onto a character grid, as a terminal would show it."""
+    """Paint escape-coded terminal output onto a character grid."""
     grid = [[" "] * cols for _ in range(rows)]
     row = col = 0
     text = data.decode(errors="replace")
-    for token in re.split(r"(\x1b\[[0-9;?<>=]*[A-Za-z])", text):
+    tokens = re.split(
+        r"(\x1b\[[0-9;?<>=]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9])",
+        text,
+    )
+    for token in tokens:
         match = re.fullmatch(r"\x1b\[([0-9;?<>=]*)([A-Za-z])", token)
         if match:
             params, final = match.group(1).lstrip("?<>="), match.group(2)
-            numbers = [int(part) if part.isdigit() else 1 for part in params.split(";")] if params else []
+            numbers = [int(part) if part.isdigit() else 0 for part in params.split(";")] if params else []
             if final == "H":
-                row, col = (numbers + [1, 1])[0] - 1, (numbers + [1, 1])[1] - 1
-            elif final == "J" and params in ("", "0", "2"):
+                row = (numbers[0] if numbers else 1) - 1
+                col = (numbers[1] if len(numbers) > 1 else 1) - 1
+            elif final in ("J",):
                 grid = [[" "] * cols for _ in range(rows)]
-            elif final == "K":
-                grid[row] = [" "] * cols
+            elif final == "K" and 0 <= row < rows:
+                for index in range(max(col, 0), cols):
+                    grid[row][index] = " "
+            continue
+        if token.startswith("\x1b"):
             continue
         for char in token:
             if char == "\r":
@@ -54,21 +74,62 @@ def render(data, rows=24, cols=80):
     return "\n".join("".join(line).rstrip() for line in grid)
 
 
+def send(data, wait=0.35):
+    os.write(fd, data)
+    return drain(wait)
+
+
 out = b""
 deadline = time.time() + 8.0
 while time.time() < deadline and b"Formatting" not in out:
     out += drain(0.25)
 initial_screen = render(out)
-for delay in (1.0, 1.0, 1.5, 3.0):
-    os.write(fd, b"\r")
-    out += drain(delay)
-end = time.time() + 120
+
+# Move to Linting, close and open the branch, then toggle Formatting.
+out += send(b"\x1b[B" * 3)
+closed = send(b"\x1b[D")
+out += closed
+closed_screen = render(out)
+out += send(b"\x1b[C")
+opened_screen = render(out)
+out += send(b"\x1b[A")  # Formatting
+out += send(b" ")
+toggled_screen = render(out)
+
+# Live dependencies: selecting Secret scanning locks GitHub Actions.
+out += send(b"\x1b[B" * 15, 0.6)
+out += send(b" ")
+live_screen = render(out)
+
+# Scroll down through the tree.
+out += send(b"\x1b[B" * 18, 0.8)
+scrolled_screen = render(out)
+
+# Resize, then return to 80x24.
+set_size(fd, 30, 100)
+os.kill(pid, signal.SIGWINCH)
+out += drain(0.6)
+resized_screen = render(out, 30, 100)
+set_size(fd, 24, 80)
+os.kill(pid, signal.SIGWINCH)
+out += drain(0.6)
+back_screen = render(out)
+
+# Review and create. Toggle left GitHub-related rows unselected; create with Formatting.
+out += send(b"\r", 0.6)
+review_screen = render(out)
+out += send(b"\r", 1.0)
+
+end = time.time() + 180
 while time.time() < end:
     if select.select([fd], [], [], 0.2)[0]:
         try:
-            out += os.read(fd, 4096)
+            chunk = os.read(fd, 4096)
         except OSError:
             break
+        if not chunk:
+            break
+        out += chunk
     if b"Recreate:" in out or b"Generated project verification failed" in out:
         break
 try:
@@ -79,29 +140,93 @@ try:
     os.waitpid(pid, 0)
 except ChildProcessError:
     pass
+
 project = os.path.join(work, "probe")
 screen = re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", out.decode(errors="replace"))
 checks = {
-    "--help exits 0": help_run.returncode == 0,
-    "one screen shows locked tree": all(label in initial_screen for label in ("TypeScript + Node", "[locked]", "Formatting")),
+    "--help exits 0": help_run.returncode == 0 and "OpenTUI" in help_run.stdout,
+    "--version exits 0": version_run.returncode == 0 and version_run.stdout.strip() != "",
+    "one screen shows locked tree": all(
+        label in initial_screen for label in ("TypeScript + Node", "[locked", "Formatting", "Details")
+    ),
+    "left closes a branch": "Anti-slop" not in closed_screen and "Linting" in closed_screen,
+    "right opens a branch": "Anti-slop" in opened_screen,
+    "space toggles a row": "[x] Formatting" in toggled_screen or "Selected: 1" in toggled_screen,
+    "dependencies update live": "[x] GitHub Actions" in live_screen and "[locked" in live_screen,
+    "tree scrolls": "Overview" in scrolled_screen or "Vite + React" in scrolled_screen,
+    "resize keeps the tree": "Features" in resized_screen and "100x30" in resized_screen,
+    "resize back to 80x24": "80x24" in back_screen and "Features" in back_screen,
+    "review appears before create": "Review and create" in review_screen,
     "project was created in the PTY": os.path.isfile(os.path.join(project, "package.json")),
     "recreate command printed": "Recreate:" in screen,
 }
+
+# Packed tarball launch the way bun create does.
 packed = subprocess.run(["npm", "pack", "--silent"], cwd=repo, capture_output=True, text=True, timeout=120)
-checks["packed tarball launches help"] = packed.returncode == 0
+checks["packed tarball packs"] = packed.returncode == 0
 if packed.returncode == 0:
     tarball = packed.stdout.strip().splitlines()[-1]
     packed_dir = tempfile.mkdtemp(prefix="agent-stack-tarball-")
-    subprocess.run(["tar", "-xzf", os.path.join(repo, tarball), "-C", packed_dir], check=True)
-    subprocess.run(["npm", "install", "--omit=dev", "--legacy-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=os.path.join(packed_dir, "package"), capture_output=True, timeout=120)
-    packed_help = subprocess.run(["node", os.path.join(packed_dir, "package", "dist", "cli.js"), "--help"], capture_output=True, text=True, timeout=30)
-    checks["packed tarball launches help"] = packed_help.returncode == 0
+    # bun create <npm template> runs bunx create-<template>. Install the packed
+    # tarball the same way, then launch that binary.
+    install = subprocess.run(
+        ["bun", "add", os.path.join(repo, tarball)],
+        cwd=packed_dir,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    packed_cli_help = subprocess.run(
+        ["bunx", "create-better-agent-stack", "--help"],
+        cwd=packed_dir,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    packed_create = subprocess.run(
+        [
+            "bunx",
+            "create-better-agent-stack",
+            "--name",
+            "packed-create",
+            "--no-interactive",
+            "--preset",
+            "minimum",
+            "--package-manager",
+            "bun",
+        ],
+        cwd=packed_dir,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    checks["packed tarball launches help"] = install.returncode == 0 and packed_cli_help.returncode == 0
+    checks["bun create from packed tarball"] = (
+        packed_create.returncode == 0
+        and os.path.isfile(os.path.join(packed_dir, "packed-create", "package.json"))
+    )
+    if packed_create.returncode != 0:
+        with open(evidence + ".packed-create.log", "w") as handle:
+            handle.write(packed_create.stdout + "\n" + packed_create.stderr)
     shutil.rmtree(packed_dir, ignore_errors=True)
-    try: os.unlink(os.path.join(repo, tarball))
-    except OSError: pass
+    try:
+        os.unlink(os.path.join(repo, tarball))
+    except OSError:
+        pass
+
 report = "".join(f"{'PASS' if ok else 'FAIL'} {name}\n" for name, ok in checks.items())
+os.makedirs(os.path.dirname(evidence) or ".", exist_ok=True)
 with open(evidence, "w") as handle:
-    handle.write(report + "\n--- screen ---\n" + screen)
+    handle.write(report + "\n--- initial ---\n" + initial_screen)
+    handle.write("\n--- closed ---\n" + closed_screen)
+    handle.write("\n--- opened ---\n" + opened_screen)
+    handle.write("\n--- toggled ---\n" + toggled_screen)
+    handle.write("\n--- live ---\n" + live_screen)
+    handle.write("\n--- scrolled ---\n" + scrolled_screen)
+    handle.write("\n--- resized ---\n" + resized_screen)
+    handle.write("\n--- back ---\n" + back_screen)
+    handle.write("\n--- review ---\n" + review_screen)
+    handle.write("\n--- transcript ---\n" + screen)
 shutil.rmtree(work, ignore_errors=True)
 print(report, end="")
 sys.exit(0 if all(checks.values()) else 1)

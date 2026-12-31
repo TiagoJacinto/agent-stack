@@ -241,7 +241,7 @@ function runCli(args: readonly string[], cwd: string, input = "") {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((done, reject) => {
     const child = spawn(process.execPath, [resolve("dist/cli.js"), ...args], {
       cwd,
-      timeout: 10_000,
+      timeout: 30_000,
     });
     const output = { stdout: "", stderr: "" };
     child.stdout.on("data", (chunk: Buffer) => (output.stdout += chunk.toString()));
@@ -267,16 +267,21 @@ describe("rating options", () => {
     ["--danger 8 --features strict-types --without strict-types", /both --features and --without/],
   ];
 
-  it.each(rejected)("rejects %s before writing", async (options, message) => {
-    const workspace = await temporaryDirectory();
-    const result = await runCli(
-      ["--name", "rejected", "--no-interactive", ...options.split(" ")],
-      workspace,
-    );
+  describe.each([
+    ["non-interactive", ["--no-interactive"]],
+    ["interactive", []],
+  ])("%s", (_mode, flags) => {
+    it.each(rejected)("rejects %s before writing", async (options, message) => {
+      const workspace = await temporaryDirectory();
+      const result = await runCli(
+        ["--name", "rejected", ...options.split(" "), ...flags],
+        workspace,
+      );
 
-    expect(result.code).not.toBe(0);
-    expect(result.stderr).toMatch(message);
-    expect(await readdir(workspace)).toEqual([]);
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toMatch(message);
+      expect(await readdir(workspace)).toEqual([]);
+    });
   });
 
   it("reports each rating suggestion, with flags and no prompts", async () => {

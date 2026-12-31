@@ -13,7 +13,7 @@ const rows = extract((state) =>
 // The tree contract has one selected row at every state. The frame is cleared
 // before redraw, so navigation must never leave stale or duplicate markers.
 export const exactlyOneTreeCursor = always(() => {
-  const visibleMarkers = rows.current.filter((row) => row.startsWith("> "));
+  const visibleMarkers = rows.current.filter((row) => row.includes("> ") && row.includes("["));
   return visibleMarkers.length === 1;
 });
 
