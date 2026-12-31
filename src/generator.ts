@@ -33,7 +33,7 @@ import {
   type RatingRecord,
 } from "./ratings.js";
 import { missingChecks } from "./scripts.js";
-import { normalizeManifest, type ManifestV2 } from "./manifest.js";
+import { normalizeManifest, sha256, type ManifestV2 } from "./manifest.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -186,7 +186,10 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       next: agentInstructionsSection(rating),
     },
   ];
-  const reconciles = reconcileFiles(stableFiles, { keepLineEndings: rating !== undefined });
+  const reconciles = {
+    ...reconcileFiles(stableFiles, { keepLineEndings: rating !== undefined }),
+    ...managedControlPlaneReconciles(stableFiles, installed?.manifest),
+  };
   const changes = await planMerge(directory, {
     ...reconciles,
     ...reconcileSections(sections, reconciles),
@@ -242,6 +245,49 @@ async function writeFiles(
 
 const manifestPath = ".agent-stack/manifest.json";
 const ciWorkflow = ".github/workflows/ci.yml";
+
+function isManagedControlPlanePath(path: string): boolean {
+  return (
+    path === "src/App.tsx" ||
+    path.startsWith("src/control-plane/") ||
+    path === "tools/control-plane-smoke.ts" ||
+    path === ".agent-stack/control-plane.config.json"
+  );
+}
+
+function managedControlPlaneReconciles(
+  files: Readonly<Record<string, string>>,
+  manifest: ManifestV2 | undefined,
+): Readonly<Record<string, Reconcile>> {
+  return Object.fromEntries(
+    Object.entries(files)
+      .filter(([path]) => isManagedControlPlanePath(path))
+      .map(([path, generated]) => [
+        path,
+        (existing: string | undefined): Reconciliation => {
+          if (existing === undefined) {
+            return { content: prepareNewFile(path, generated), changed: true, conflicts: [] };
+          }
+          const recorded = manifest?.managedFiles[path];
+          if (recorded === undefined) {
+            return {
+              content: existing,
+              changed: false,
+              conflicts: [`${path}: managed control-plane file changed since last generation`],
+            };
+          }
+          if (sha256(existing) !== recorded.sha256) {
+            return {
+              content: existing,
+              changed: false,
+              conflicts: [`${path}: managed control-plane file changed since last generation`],
+            };
+          }
+          return { content: prepareNewFile(path, generated), changed: true, conflicts: [] };
+        },
+      ]),
+  );
+}
 
 /** The files Stryker uses before it looks for `stryker.config.mjs`, found by running it. */
 const earlierStrykerConfigs = [

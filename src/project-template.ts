@@ -9,6 +9,13 @@ import { agentInstructionsSection, readmeRatingsSection, type RatingRecord } fro
 import { antiSlopAssets } from "./anti-slop-assets.js";
 import { starterAssets } from "./starter-assets.js";
 import { createManifest, featureForPath, sha256 } from "./manifest.js";
+import {
+  controlPlaneDependencies,
+  controlPlaneFiles,
+  controlPlaneScripts,
+  controlPlaneTailwindFiles,
+  controlPlaneTestFiles,
+} from "./control-plane-template.js";
 
 const eslintSupportDependencies = {
   "@typescript-eslint/eslint-plugin": "^8.69.0",
@@ -88,8 +95,23 @@ export function projectFiles(
     });
     if (examples) files["src/index.ts"] = sourceEntryPoint();
   }
+  Object.assign(
+    files,
+    controlPlaneFiles(projectSelection),
+    controlPlaneTailwindFiles(projectSelection),
+  );
+  if (has(projectSelection, "tailwind")) {
+    const main = files["src/main.tsx"];
+    if (main !== undefined) {
+      files["src/main.tsx"] = main.replace(
+        'import { App } from "./App";',
+        'import "./index.css";\n\nimport { App } from "./App";',
+      );
+    }
+  }
   Object.assign(files, checkFiles(selection));
   if (examples) Object.assign(files, exampleFiles(selection));
+  Object.assign(files, controlPlaneTestFiles(projectSelection));
 
   if (selection.mode === "preset") {
     files[".agent-stack/shipping-gates.json"] = shippingGatePolicy(selection);
@@ -134,7 +156,7 @@ export function projectFiles(
       .filter(([path]) => path !== ".agent-stack/manifest.json")
       .map(([path, content]) => [
         path,
-        { capability: featureForPath(path, selection), sha256: sha256(content) },
+        { capability: featureForPath(path, projectSelection), sha256: sha256(content) },
       ]),
   );
   files[".agent-stack/manifest.json"] = json(
@@ -154,6 +176,7 @@ function checkFiles(selection: FeatureSelection): Readonly<Record<string, string
 }
 
 function exampleFiles(selection: FeatureSelection): Readonly<Record<string, string>> {
+  if (has(selection, "control-plane-template")) return {};
   const vitest = has(selection, "vitest");
   return {
     ...selectedStarters([
@@ -265,6 +288,7 @@ export function projectScripts(
       .filter((name) => name !== "mutation")
       .map((name) => packageScriptCommand(selection.packageManager, name))
       .join(" && "),
+    ...controlPlaneScripts(selection),
   };
 }
 
@@ -272,6 +296,7 @@ export interface CommandRecord {
   readonly name: string;
   readonly command: string;
   readonly longRunning?: boolean;
+  readonly args?: readonly string[];
 }
 
 export interface CommandInventory {
@@ -293,10 +318,22 @@ export function commandInventory(
   const documentedNames = ["dev", "build", "preview", "test", "mutation", "check"].filter((name) =>
     Object.hasOwn(packageScripts, name),
   );
+  const generatedCli = Object.hasOwn(packageScripts, "control-plane:smoke")
+    ? [packageScripts["control-plane:smoke"]!]
+    : [];
   return {
     packageScripts,
-    generatedCli: [],
-    documented: documentedNames.map((name) => packageScripts[name]!),
+    generatedCli: generatedCli.map((command) => ({
+      name: "control-plane:smoke",
+      command: command.command,
+      args: [],
+    })),
+    documented: [
+      ...documentedNames.map((name) => packageScripts[name]!),
+      ...["control-plane:smoke", "test:component", "test:a11y", "test:e2e"]
+        .filter((name) => Object.hasOwn(packageScripts, name))
+        .map((name) => packageScripts[name]!),
+    ],
   };
 }
 
@@ -371,6 +408,7 @@ function packageJson(
     devDependencies["@stryker-mutator/core"] = "^10.0.0";
     devDependencies["@stryker-mutator/vitest-runner"] = "^10.0.0";
   }
+  Object.assign(devDependencies, controlPlaneDependencies(selection));
 
   const packageContents: Record<string, unknown> = {
     name: projectName,
@@ -402,6 +440,9 @@ function tsconfig(selection: FeatureSelection): string {
   const types = viteReact ? ["node", "vite/client"] : ["node"];
   if (has(selection, "vitest")) {
     include.push("tests/**/*.ts");
+    if (has(selection, "testing-library") || has(selection, "axe-checks")) {
+      include.push("tests/**/*.tsx");
+    }
     types.push("vitest/globals");
   }
 
@@ -494,37 +535,67 @@ function viteReactFiles(selection: FeatureSelection): Readonly<Record<string, st
 }
 
 function viteConfig(selection: FeatureSelection): string {
-  if (has(selection, "react-compiler-babel")) {
-    return text`
-      import { defineConfig } from "vite";
-      import react, { reactCompilerPreset } from "@vitejs/plugin-react";
-      import babel from "@rolldown/plugin-babel";
-
-      export default defineConfig({
-        plugins: [react(), babel({ presets: [reactCompilerPreset()] })],
-      });
-    `;
-  }
-
-  if (has(selection, "react-compiler-oxc")) {
-    return text`
-      import { defineConfig } from "vite";
-      import react from "@vitejs/plugin-react";
-
-      export default defineConfig({
-        plugins: [react({ compiler: true })],
-      });
-    `;
-  }
-
-  return text`
-    import { defineConfig } from "vite";
-    import react from "@vitejs/plugin-react";
-
-    export default defineConfig({
-      plugins: [react()],
-    });
-  `;
+  const reactPlugin = has(selection, "react-compiler-babel")
+    ? "react(), babel({ presets: [reactCompilerPreset()] })"
+    : has(selection, "react-compiler-oxc")
+      ? "react({ compiler: true })"
+      : "react()";
+  const imports = [
+    `import { defineConfig${has(selection, "control-plane-configuration") ? ", type Plugin" : ""} } from "vite";`,
+    'import react from "@vitejs/plugin-react";',
+    has(selection, "react-compiler-babel")
+      ? 'import { reactCompilerPreset } from "@vitejs/plugin-react";'
+      : "",
+    has(selection, "react-compiler-babel") ? 'import babel from "@rolldown/plugin-babel";' : "",
+    has(selection, "tailwind") ? 'import tailwindcss from "@tailwindcss/vite";' : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const plugins = [reactPlugin, has(selection, "tailwind") ? "tailwindcss()" : ""]
+    .filter(Boolean)
+    .join(", ");
+  const middleware = has(selection, "control-plane-configuration")
+    ? [
+        "const controlPlaneConfigPlugin: Plugin = {",
+        '  name: "control-plane-config",',
+        "  configureServer(server) {",
+        '    server.middlewares.use("/__control-plane/config", async (request, response, next) => {',
+        '      if (request.method !== "POST") {',
+        "        next();",
+        "        return;",
+        "      }",
+        '      let body = "";',
+        '      request.on("data", (chunk) => {',
+        "        body += String(chunk);",
+        "      });",
+        '      request.on("end", async () => {',
+        "        try {",
+        "          const { validateConfiguration, writeConfiguration } =",
+        '            await import("./src/control-plane/adapters/reference.js");',
+        "          const value = JSON.parse(body) as unknown;",
+        "          const validation = validateConfiguration(value);",
+        "          if (!validation.valid) {",
+        "            response.statusCode = 400;",
+        "            response.end(JSON.stringify(validation));",
+        "            return;",
+        "          }",
+        "          await writeConfiguration(value);",
+        '          response.setHeader("content-type", "application/json");',
+        "          response.end(JSON.stringify(validation));",
+        "        } catch {",
+        "          response.statusCode = 400;",
+        "          response.end(",
+        '            JSON.stringify({ valid: false, errors: { configuration: "Invalid JSON." } }),',
+        "          );",
+        "        }",
+        "      });",
+        "    });",
+        "  },",
+        "};",
+      ].join("\n")
+    : "";
+  const plugin = middleware.length > 0 ? ", controlPlaneConfigPlugin" : "";
+  return `${imports}\n\n${middleware}${middleware.length > 0 ? "\n" : ""}export default defineConfig({\n  plugins: [${plugins}${plugin}],\n});\n`;
 }
 
 function eslintConfig(selection: FeatureSelection): string {
@@ -581,6 +652,10 @@ function oxlintConfig(selection: FeatureSelection): string {
 }
 
 function vitestConfig(selection: FeatureSelection): string {
+  const testInclude =
+    has(selection, "testing-library") || has(selection, "axe-checks")
+      ? '"tests/**/*.test.{ts,tsx}"'
+      : '"tests/**/*.test.ts"';
   if (has(selection, "vite-react")) {
     return text`
       import { defineConfig, mergeConfig } from "vitest/config";
@@ -590,7 +665,7 @@ function vitestConfig(selection: FeatureSelection): string {
         viteConfig,
         defineConfig({
           test: {
-            include: ["tests/**/*.test.ts"],
+            include: [${testInclude}],
           },
         }),
       );
@@ -602,7 +677,7 @@ function vitestConfig(selection: FeatureSelection): string {
 
     export default defineConfig({
       test: {
-        include: ["tests/**/*.test.ts"],
+        include: [${testInclude}],
       },
     });
   `;
@@ -777,6 +852,18 @@ function githubWorkflow(selection: FeatureSelection, mutation: boolean): string 
   if (mutation) {
     lines.push(`      - run: ${packageScriptCommand(selection.packageManager, "mutation")}`);
   }
+  (
+    [
+      ["control-plane:smoke", "control-plane-template"],
+      ["test:component", "testing-library"],
+      ["test:a11y", "axe-checks"],
+    ] as const
+  )
+    .filter(([, feature]) => has(selection, feature))
+    .map(([name]) => name)
+    .forEach((name) =>
+      lines.push(`      - run: ${packageScriptCommand(selection.packageManager, name)}`),
+    );
   if (has(selection, "dependency-audit")) {
     lines.push(`      - run: ${selection.packageManager} audit --audit-level high`);
   }
@@ -785,6 +872,20 @@ function githubWorkflow(selection: FeatureSelection, mutation: boolean): string 
       "      - uses: gitleaks/gitleaks-action@v2",
       "        env:",
       "          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+    );
+  }
+  if (has(selection, "playwright")) {
+    lines.push(
+      "  browser:",
+      "    needs: verify",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      ...packageManagerSetup,
+      `      - run: ${selection.packageManager} install --frozen-lockfile`,
+      `      - run: ${selection.packageManager} exec playwright install --with-deps chromium`,
+      `      - run: ${packageScriptCommand(selection.packageManager, "build")}`,
+      `      - run: ${packageScriptCommand(selection.packageManager, "test:e2e")}`,
     );
   }
   return `${lines.join("\n")}\n`;
@@ -842,6 +943,10 @@ function projectReadme(
     test: "run unit tests",
     mutation: "run Stryker mutation tests",
     check: "run every configured project check",
+    "control-plane:smoke": "exercise the deterministic control-plane adapters",
+    "test:component": "run component tests",
+    "test:a11y": "run accessibility tests",
+    "test:e2e": "run Playwright browser tests",
   };
   const commands = Object.keys(inventory.packageScripts)
     .filter((name) => Object.hasOwn(descriptions, name))
