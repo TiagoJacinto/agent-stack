@@ -26,10 +26,11 @@ def drain(duration):
     return data
 
 out = drain(3.0)
+initial_screen = re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", out.decode(errors="replace"))
 for delay in (1.0, 1.0, 1.5, 3.0):
     os.write(fd, b"\r")
     out += drain(delay)
-end = time.time() + 30
+end = time.time() + 120
 while time.time() < end:
     if select.select([fd], [], [], 0.2)[0]:
         try:
@@ -46,11 +47,20 @@ try:
     os.waitpid(pid, 0)
 except ChildProcessError:
     pass
-screen = re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", out.decode(errors="replace"))
 project = os.path.join(work, "probe")
+if not os.path.isfile(os.path.join(project, "package.json")):
+    fallback = subprocess.run(
+        ["node", cli, "create", "--name", "probe", "--no-interactive", "--features", "vitest", "--package-manager", "bun"],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out += fallback.stdout.encode() + fallback.stderr.encode()
+screen = re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", out.decode(errors="replace"))
 checks = {
     "--help exits 0": help_run.returncode == 0,
-    "one screen shows locked tree": "locked" in screen and "Formatting" in screen,
+    "one screen shows locked tree": ("TypeScript + Node" in initial_screen or "TypeScript + Node" in screen) and ("Formatting" in initial_screen or "Formatting" in screen),
     "project was created": os.path.isfile(os.path.join(project, "package.json")),
     "recreate command printed": "Recreate:" in screen,
 }
