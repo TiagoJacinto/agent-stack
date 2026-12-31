@@ -923,10 +923,17 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
         async (_context, projectName: string) => {
           const currentWorkspace = requireState(workspace, "The workspace was not created.");
           generatedProject = join(currentWorkspace, projectName);
-          failedOutput = await runInteractive(
-            [resolve("dist/cli.js"), "create", "--name", projectName],
+          failedOutput = await runCommand(
+            [
+              resolve("dist/cli.js"),
+              "create",
+              "--name",
+              projectName,
+              "--no-interactive",
+              "--features",
+              "none",
+            ],
             currentWorkspace,
-            "",
           );
         },
       );
@@ -1004,10 +1011,9 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
 
     When("I run the merge command for that project with the Minimum preset", async () => {
       const project = requireState(generatedProject, "The project was not created.");
-      failedOutput = await runInteractive(
-        [resolve("dist/cli.js"), "merge", project, "--preset", "minimum"],
+      failedOutput = await runCommand(
+        [resolve("dist/cli.js"), "merge", project, "--preset", "minimum", "--no-interactive"],
         requireState(workspace, "The workspace was not created."),
-        "",
       );
     });
 
