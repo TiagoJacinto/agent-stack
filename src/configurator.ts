@@ -1,4 +1,4 @@
-import { runApp, text, type Key } from "tui";
+import { clear, runApp, text, type Key } from "tui";
 
 import {
   createFeatureSelection,
@@ -79,6 +79,10 @@ export async function runConfigurator(options: ConfiguratorOptions): Promise<Con
     output: filteredTerminalOutput(),
     fps: 10,
     view: (frame) => {
+      // tui retains the previous frame for diff rendering. Clear it first because
+      // the tree scroll window changes with the cursor, and stale rows or markers
+      // would otherwise remain visible after moving up or down.
+      clear(frame.cells);
       const title =
         options.command === "create" ? "Create better agent stack" : "Merge agent stack features";
       text(frame, 0, 0, title);
