@@ -142,6 +142,7 @@ async function main(): Promise<void> {
     let selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>;
     let ratings = options.ratings;
     let declined: ReadonlySet<SuggestionId> = new Set(options.without);
+    let packageManagerExplicit = options.packageManager !== undefined;
     if (options.nonInteractive) {
       if (options.command === "create" && projectName === undefined) {
         throw new Error("--name is required when creating a project non-interactively.");
@@ -182,6 +183,7 @@ async function main(): Promise<void> {
       }
       declined = new Set(configured.declined);
       selection = requestedSelection;
+      packageManagerExplicit = configured.packageManagerExplicit;
     }
     const rating = ratingRecord(ratings, selection.features, declined);
     if (selection.mode === "features") selection = { ...selection, rating };
@@ -198,7 +200,7 @@ async function main(): Promise<void> {
         : await mergeProject({
             targetDirectory,
             selection,
-            packageManagerExplicit: options.packageManager !== undefined,
+            packageManagerExplicit,
           });
     const origin =
       selection.mode === "preset"
@@ -219,7 +221,7 @@ async function main(): Promise<void> {
       declined,
     });
     const created =
-      `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} (${result.files.length} files).\n` +
+      `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} using ${packageManager} (${result.files.length} files).\n` +
       result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("");
     if (packageManager === "pnpm" && !executableOnPath("pnpm")) {
       stdout.write(created + missingPnpmMessage(result.directory) + `Recreate: ${recreate}\n`);

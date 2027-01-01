@@ -192,4 +192,259 @@ describe("missing pnpm and failed install", () => {
       await rm(workspace, { recursive: true, force: true });
     }
   });
+
+  it("keeps Oxlint when merging ultracite into a Bun project", { timeout: 60_000 }, async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-bun-ultracite-"));
+    try {
+      const created = await runCli(
+        ["--name", "bun-project", "--preset", "minimum", "--package-manager", "bun"],
+        workspace,
+        process.env,
+      );
+      expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+      const merged = await runCli(
+        ["merge", "bun-project", "--features", "ultracite"],
+        workspace,
+        process.env,
+      );
+      const output = `${merged.stdout}${merged.stderr}`;
+      expect(merged.code, output).toBe(0);
+      expect(output).toContain("using bun");
+      expect(output).toContain("--package-manager bun");
+      const packageJson = JSON.parse(
+        await readFile(join(workspace, "bun-project", "package.json"), "utf8"),
+      ) as { devDependencies: Record<string, string>; scripts: Record<string, string> };
+      expect(packageJson.devDependencies).toHaveProperty("oxlint");
+      expect(packageJson.devDependencies).toHaveProperty("ultracite");
+      expect(packageJson.scripts.lint).toContain("oxlint");
+      expect(existsSync(join(workspace, "bun-project", "oxlint.config.ts"))).toBe(true);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it(
+    "keeps the merge screen open while a relative or absolute directory is typed",
+    { timeout: 60_000 },
+    async () => {
+      const workspace = await mkdtemp(join(tmpdir(), "agent-stack-merge-type-"));
+      try {
+        const created = await runCli(
+          ["--name", "proj", "--preset", "minimum", "--package-manager", "bun"],
+          workspace,
+          process.env,
+        );
+        expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+        const relative = await runMergePty(workspace, ["tab", "backspace", "p", "r", "o", "j"]);
+        expect(relative.alive, relative.screen).toBe(true);
+        expect(relative.screen).toContain("Merge agent stack");
+        expect(relative.screen).toContain("proj");
+        const absolutePath = join(workspace, "proj");
+        const absolute = await runMergePty(workspace, [
+          "tab",
+          "backspace",
+          ...absolutePath.split(""),
+        ]);
+        expect(absolute.alive, absolute.screen).toBe(true);
+        expect(absolute.screen).toContain("Merge agent stack");
+      } finally {
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    ["bun", "pnpm"],
+    ["pnpm", "bun"],
+  ] as const)(
+    "uses the on-screen package manager when merging a %s project as %s",
+    { timeout: 180_000 },
+    async (createdWith, chosen) => {
+      const workspace = await mkdtemp(join(tmpdir(), "agent-stack-merge-override-"));
+      try {
+        const created = await runCli(
+          ["--name", "project", "--preset", "minimum", "--package-manager", createdWith],
+          workspace,
+          process.env,
+        );
+        expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+        const cycles =
+          chosen === "bun" ? ["tab", "tab", "right"] : ["tab", "tab", "right", "right"];
+        const merged = await runMergePty(
+          workspace,
+          [...cycles, "tab", "right", "enter", "enter"],
+          ["merge", "project"],
+          180_000,
+        );
+        if (chosen === "bun") {
+          expect(merged.code, merged.output).toBe(0);
+          expect(merged.output).toContain("using bun");
+          expect(merged.output).toContain("--package-manager bun");
+        } else {
+          expect(merged.output).toContain("pnpm install");
+          expect(merged.output).not.toContain("using bun");
+        }
+        const manifest = JSON.parse(
+          await readFile(join(workspace, "project", ".agent-stack/manifest.json"), "utf8"),
+        ) as { packageManager: string };
+        expect(manifest.packageManager).toBe(chosen);
+      } finally {
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
 });
+
+async function runMergePty(
+  workspace: string,
+  actions: readonly string[],
+  args: readonly string[] = ["merge"],
+  timeoutMs = 15_000,
+): Promise<{ alive: boolean; code: number | null; screen: string; output: string }> {
+  const script = `
+import fcntl, os, pty, re, select, signal, struct, termios, time, sys
+cwd, cli, timeout_ms = sys.argv[1], sys.argv[2], int(sys.argv[3])
+args = sys.argv[4].split("\\x1f") if sys.argv[4] else []
+actions = sys.argv[5:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(cwd)
+    os.environ["TERM"] = "xterm-256color"
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    os.execvp("bun", ["bun", cli, *args])
+
+def drain(duration):
+    data = b""
+    end = time.time() + duration
+    while time.time() < end:
+        if not select.select([fd], [], [], 0.05)[0]:
+            continue
+        try:
+            chunk = os.read(fd, 16384)
+        except OSError:
+            break
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+def render(data, rows=24, cols=80):
+    grid = [[" "] * cols for _ in range(rows)]
+    row = col = 0
+    text = data.decode(errors="replace")
+    tokens = re.split(r"(\\x1b\\[[0-9;?<>=]*[A-Za-z]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\))", text)
+    for token in tokens:
+        match = re.fullmatch(r"\\x1b\\[([0-9;?<>=]*)([A-Za-z])", token)
+        if match:
+            params, final = match.group(1).lstrip("?<>="), match.group(2)
+            numbers = [int(part) if part.isdigit() else 0 for part in params.split(";")] if params else []
+            if final == "H":
+                row = (numbers[0] if numbers else 1) - 1
+                col = (numbers[1] if len(numbers) > 1 else 1) - 1
+            elif final == "J":
+                grid = [[" "] * cols for _ in range(rows)]
+            continue
+        if token.startswith("\\x1b"):
+            continue
+        for char in token:
+            if char == "\\r":
+                col = 0
+            elif char == "\\n":
+                row = min(row + 1, rows - 1)
+            elif char.isprintable() and 0 <= row < rows and 0 <= col < cols:
+                grid[row][col] = char
+                col += 1
+    return "\\n".join("".join(line).rstrip() for line in grid)
+
+out = b""
+deadline = time.time() + 8
+while time.time() < deadline and b"Merge agent stack" not in out:
+    out += drain(0.2)
+keys = {
+    "tab": b"\\t",
+    "backspace": b"\\x7f",
+    "right": b"\\x1b[C",
+    "enter": b"\\r",
+    "preset-minimum": None,
+}
+for action in actions:
+    if action == "preset-minimum":
+        os.write(fd, b"\\t\\t\\t")
+        out += drain(0.2)
+        os.write(fd, b"\\x1b[C")
+        out += drain(0.35)
+        continue
+    payload = keys.get(action, action.encode())
+    os.write(fd, payload)
+    out += drain(0.25)
+try:
+    alive = os.waitpid(pid, os.WNOHANG)[0] == 0
+except ChildProcessError:
+    alive = False
+if alive and timeout_ms <= 15000:
+    os.write(fd, b"\\x03")
+    time.sleep(0.2)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+    status = 0
+else:
+    end = time.time() + timeout_ms / 1000
+    status = None
+    while time.time() < end:
+        if select.select([fd], [], [], 0.2)[0]:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                chunk = b""
+            if chunk:
+                out += chunk
+        try:
+            waited = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            status = 1
+            break
+        if waited[0] == pid:
+            status = waited[1]
+            break
+    if status is None:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            status = os.waitpid(pid, 0)[1]
+        except ChildProcessError:
+            status = 1
+print(render(out))
+print("---OUTPUT---")
+sys.stdout.buffer.write(out)
+raise SystemExit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
+`;
+  return new Promise((done, reject) => {
+    const child = spawn(
+      "python3",
+      ["-c", script, workspace, cli, String(timeoutMs), args.join("\x1f"), ...actions],
+      { cwd: workspace },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    child.once("error", reject);
+    child.once("close", (code) => {
+      const [screen = "", output = stdout] = stdout.split("---OUTPUT---\n");
+      done({
+        alive: timeoutMs <= 15_000 ? stdout.includes("Merge agent stack") : code === 0,
+        code,
+        screen,
+        output: `${screen}\n${output}${stderr}`,
+      });
+    });
+  });
+}

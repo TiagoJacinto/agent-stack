@@ -267,6 +267,103 @@ try:
 except ProcessLookupError:
     pass
 
+# Typing a merge directory must not close the screen.
+merge_work = tempfile.mkdtemp(prefix="agent-stack-merge-type-")
+created_merge = subprocess.run(
+    ["bun", cli, "create", "--name", "proj", "--preset", "minimum", "--package-manager", "bun"],
+    cwd=merge_work,
+    capture_output=True,
+    text=True,
+    timeout=180,
+)
+merge_pid, merge_fd = pty.fork()
+if merge_pid == 0:
+    os.chdir(merge_work)
+    os.environ["TERM"] = "xterm-256color"
+    set_size(0, 24, 80)
+    os.execvp("bun", ["bun", cli, "merge"])
+merge_out = b""
+merge_deadline = time.time() + 8
+while time.time() < merge_deadline and b"Merge agent stack" not in merge_out:
+    if select.select([merge_fd], [], [], 0.2)[0]:
+        try:
+            merge_out += os.read(merge_fd, 4096)
+        except OSError:
+            break
+os.write(merge_fd, b"\t\x7fproj")
+time.sleep(0.6)
+try:
+    merge_alive = os.waitpid(merge_pid, os.WNOHANG)[0] == 0
+except ChildProcessError:
+    merge_alive = False
+if select.select([merge_fd], [], [], 0.3)[0]:
+    try:
+        merge_out += os.read(merge_fd, 16384)
+    except OSError:
+        pass
+merge_screen = render(merge_out)
+checks["typing a relative merge directory keeps the screen open"] = (
+    created_merge.returncode == 0
+    and merge_alive
+    and "Merge agent stack" in merge_screen
+    and "proj" in merge_screen
+)
+try:
+    os.write(merge_fd, b"\x03")
+except OSError:
+    pass
+try:
+    os.kill(merge_pid, signal.SIGTERM)
+except ProcessLookupError:
+    pass
+try:
+    os.waitpid(merge_pid, 0)
+except ChildProcessError:
+    pass
+
+abs_pid, abs_fd = pty.fork()
+if abs_pid == 0:
+    os.chdir(merge_work)
+    os.environ["TERM"] = "xterm-256color"
+    set_size(0, 24, 80)
+    os.execvp("bun", ["bun", cli, "merge"])
+abs_out = b""
+abs_deadline = time.time() + 8
+while time.time() < abs_deadline and b"Merge agent stack" not in abs_out:
+    if select.select([abs_fd], [], [], 0.2)[0]:
+        try:
+            abs_out += os.read(abs_fd, 4096)
+        except OSError:
+            break
+os.write(abs_fd, b"\t\x7f" + os.path.join(merge_work, "proj").encode())
+time.sleep(0.6)
+try:
+    abs_alive = os.waitpid(abs_pid, os.WNOHANG)[0] == 0
+except ChildProcessError:
+    abs_alive = False
+if select.select([abs_fd], [], [], 0.3)[0]:
+    try:
+        abs_out += os.read(abs_fd, 16384)
+    except OSError:
+        pass
+abs_screen = render(abs_out)
+checks["typing an absolute merge directory keeps the screen open"] = (
+    abs_alive and "Merge agent stack" in abs_screen
+)
+try:
+    os.write(abs_fd, b"\x03")
+except OSError:
+    pass
+try:
+    os.kill(abs_pid, signal.SIGTERM)
+except ProcessLookupError:
+    pass
+try:
+    os.waitpid(abs_pid, 0)
+except ChildProcessError:
+    pass
+shutil.rmtree(merge_work, ignore_errors=True)
+
 # Packed tarball launch the way bun create does.
 packed = subprocess.run(["npm", "pack", "--silent"], cwd=repo, capture_output=True, text=True, timeout=120)
 checks["packed tarball packs"] = packed.returncode == 0

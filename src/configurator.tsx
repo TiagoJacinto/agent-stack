@@ -1,8 +1,7 @@
 /* @jsxImportSource @opentui/react */
 import { createCliRenderer } from "@opentui/core";
 import { createRoot, useKeyboard, usePaste, useTerminalDimensions } from "@opentui/react";
-import { useEffect, useMemo, useState } from "react";
-import { resolve } from "node:path";
+import { useMemo, useState } from "react";
 
 import {
   omitFeatures,
@@ -30,7 +29,6 @@ import {
   type RatingName,
   type Ratings,
 } from "./configurator-model.js";
-import { detectMergePackageManager } from "./generator.js";
 import { ScrollView } from "./opentui/scroll-view.js";
 import { TreeSelect } from "./opentui/tree-select.js";
 import type { SuggestionId } from "./ratings.js";
@@ -51,6 +49,8 @@ export interface ConfiguratorResult {
   readonly selection: FeatureSelection;
   readonly ratings: Ratings;
   readonly declined: readonly SuggestionId[];
+  /** True when `--package-manager` was passed or the user changed the manager on screen. */
+  readonly packageManagerExplicit: boolean;
 }
 
 type FocusField = "tree" | "name" | "package-manager" | "preset" | RatingName;
@@ -141,6 +141,7 @@ function ConfiguratorApp({
   const [packageManager, setPackageManager] = useState<PackageManager>(
     isPackageManager(options.packageManager) ? options.packageManager : "pnpm",
   );
+  const [packageManagerChanged, setPackageManagerChanged] = useState(false);
   const [preset, setPreset] = useState<Preset | undefined>(
     isPreset(options.preset) ? options.preset : undefined,
   );
@@ -162,17 +163,11 @@ function ConfiguratorApp({
   );
   const [error, setError] = useState<string | undefined>();
   const [warningAccepted, setWarningAccepted] = useState(false);
-
-  useEffect(() => {
-    if (options.command !== "merge" || options.packageManager !== undefined) return;
-    let cancelled = false;
-    void detectMergePackageManager(resolve(name)).then((detected) => {
-      if (!cancelled && detected !== undefined) setPackageManager(detected);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [name, options.command, options.packageManager]);
+  const autoMergePackageManager =
+    options.command === "merge" && options.packageManager === undefined && !packageManagerChanged;
+  const packageManagerLabel = autoMergePackageManager
+    ? "auto (detected from project)"
+    : packageManager;
 
   const treeRatings = preset === undefined ? ratings : emptyRatings;
   const tree = useMemo(
@@ -235,6 +230,7 @@ function ConfiguratorApp({
       selection: resolved,
       ratings: preset === undefined ? ratings : {},
       declined,
+      packageManagerExplicit: options.packageManager !== undefined || packageManagerChanged,
     });
   };
 
@@ -294,6 +290,7 @@ function ConfiguratorApp({
     if (focus !== "tree" && (key.name === "left" || key.name === "right")) {
       const direction = key.name === "right" ? 1 : -1;
       if (focus === "package-manager") {
+        setPackageManagerChanged(true);
         setPackageManager((current) => cycleValue(packageManagers, current, direction));
       } else if (focus === "preset") {
         applyPreset(cyclePreset(preset, direction));
@@ -328,7 +325,7 @@ function ConfiguratorApp({
         <text>
           {options.command === "merge" ? "Directory" : "Project"}: {name}
         </text>
-        <text>Package manager: {packageManager}</text>
+        <text>Package manager: {packageManagerLabel}</text>
         <text>Preset: {preset ?? "individual features"}</text>
         <text>
           Features: {selection.features.length === 0 ? "core only" : selection.features.join(", ")}
@@ -365,7 +362,7 @@ function ConfiguratorApp({
         </text>
         <text> </text>
         <text fg={focus === "package-manager" ? "#7C3AED" : "#FFFFFF"}>
-          {focus === "package-manager" ? ">" : " "} PM: {packageManager}
+          {focus === "package-manager" ? ">" : " "} PM: {packageManagerLabel}
         </text>
         <text> </text>
         <text fg={focus === "preset" ? "#7C3AED" : "#FFFFFF"}>
