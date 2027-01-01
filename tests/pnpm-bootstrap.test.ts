@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
@@ -92,6 +92,35 @@ describe("missing pnpm and failed install", () => {
     } finally {
       await rm(workspace, { recursive: true, force: true });
       await rm(fakeBin, { recursive: true, force: true });
+    }
+  });
+
+  it("merges a Bun project without --package-manager and keeps Bun", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-bun-merge-"));
+    try {
+      const created = await runCli(
+        ["--name", "bun-project", "--preset", "minimum", "--package-manager", "bun"],
+        workspace,
+        process.env,
+      );
+      expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+      const merged = await runCli(
+        ["merge", "bun-project", "--preset", "minimum"],
+        workspace,
+        process.env,
+      );
+      const output = `${merged.stdout}${merged.stderr}`;
+      expect(merged.code, output).toBe(0);
+      expect(output).toContain("--package-manager bun");
+      expect(output).not.toContain("configured to use bun");
+      const workflow = await readFile(
+        join(workspace, "bun-project", ".github/workflows/ci.yml"),
+        "utf8",
+      );
+      expect(workflow).toContain("bun install");
+      expect(workflow).not.toContain("pnpm install");
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
     }
   });
 });

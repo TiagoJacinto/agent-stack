@@ -205,28 +205,29 @@ async function main(): Promise<void> {
       const report = ratingReport(rating, result.rating ?? rating, selection.features, declined);
       stdout.write(`Suggestions from project ratings:\n${report.join("\n")}\n`);
     }
+    const packageManager = result.packageManager;
     const recreate = recreateCommand({
       command: options.command,
       targetDirectory,
       projectName,
-      selection,
+      selection: { ...selection, packageManager },
       ratings,
       declined,
     });
     const created =
       `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} (${result.files.length} files).\n` +
       result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("");
-    if (selection.packageManager === "pnpm" && !executableOnPath("pnpm")) {
+    if (packageManager === "pnpm" && !executableOnPath("pnpm")) {
       stdout.write(created + missingPnpmMessage(result.directory) + `Recreate: ${recreate}\n`);
       process.exitCode = 1;
       return;
     }
     try {
-      await installAndCheck(result.directory, selection.packageManager);
+      await installAndCheck(result.directory, packageManager);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new Error(
-        `${detail}\nThe project remains at ${result.directory}.\nRetry:\n${retryCommands(result.directory, selection.packageManager)}`,
+        `${detail}\nThe project remains at ${result.directory}.\nRetry:\n${retryCommands(result.directory, packageManager)}`,
       );
     }
     stdout.write(`${created}Recreate: ${recreate}\n`);
@@ -262,7 +263,7 @@ function missingPnpmMessage(directory: string): string {
 }
 
 function retryCommands(directory: string, packageManager: PackageManager): string {
-  return `  cd ${directory}\n  ${packageManager} install\n  ${packageManager} check\n`;
+  return `  cd ${shellQuote(directory)}\n  ${packageManager} install\n  ${packageManager} check\n`;
 }
 
 function commandErrorText(error: unknown): string {

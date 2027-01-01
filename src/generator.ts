@@ -47,6 +47,8 @@ export interface GeneratedProject {
   readonly notices: readonly string[];
   /** What the project's manifest records about ratings, including those from earlier merges. */
   readonly rating?: RatingRecord | undefined;
+  /** The package manager the project uses after this run. */
+  readonly packageManager: PackageManager;
 }
 
 export class MergeConflictError extends Error {
@@ -71,7 +73,13 @@ export async function generateProject(options: GenerateProjectOptions): Promise<
   await writeFiles(directory, files);
 
   const rating = options.selection.mode === "features" ? options.selection.rating : undefined;
-  return { directory, files: Object.keys(files).sort(), notices: [], rating };
+  return {
+    directory,
+    files: Object.keys(files).sort(),
+    notices: [],
+    rating,
+    packageManager: options.selection.packageManager,
+  };
 }
 
 export async function mergeProject(options: GenerateProjectOptions): Promise<GeneratedProject> {
@@ -79,9 +87,9 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   await ensureTargetDirectoryExists(directory);
 
   const projectName = normalizePackageName(basename(directory));
-  const { selection } = options;
   const installed = await readInstalled(directory);
-  const packageManager = installed?.packageManager ?? selection.packageManager;
+  const packageManager = installed?.packageManager ?? options.selection.packageManager;
+  const selection = { ...options.selection, packageManager };
   const earlierRequested =
     installed?.manifest.selection.requested.filter((feature) =>
       featureCatalog.some(({ id }) => id === feature),
@@ -234,6 +242,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       (script) => packageScriptCommand(packageManager, script),
     ),
     rating,
+    packageManager,
   };
 }
 
