@@ -25,13 +25,12 @@ STRAY = re.compile(r"\x1b|(?<!\w)\[\??\d+(?:;\d+)*[A-Za-z]|(?<!\w)\d+(?:;\d+)+[A
 class Screen:
     def __init__(self, cols, rows, prepare=None, args="create", isolated_path=False):
         self.cwd = pathlib.Path(tempfile.mkdtemp(prefix="screen-check-"))
-        if prepare:
-            prepare(self.cwd)
+        working_directory = prepare(self.cwd) if prepare else None
         self.socket = f"sc-{uuid.uuid4().hex[:8]}"
         path = "/usr/bin:/bin" if isolated_path else "$PATH"
         bun = shutil.which("bun")
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "u", "-x", str(cols), "-y", str(rows),
-                  "-c", str(self.cwd), f"PATH='{self.cwd}':{path} '{bun}' '{CLI}' {args}; echo EXIT=$?; sleep 120")
+                  "-c", str(working_directory or self.cwd), f"PATH='{self.cwd}':{path} '{bun}' '{CLI}' {args}; echo EXIT=$?; sleep 120")
         self.wait(lambda text: "Formatting" in text or "EXIT=" in text, 15)
 
     def tmux(self, *args):
@@ -542,6 +541,43 @@ def progress_spacing(cols, rows):
         return footer > 0 and not lines[footer - 1].strip(), "progress footer has a blank line above it", text
 
 
+def long_folder_notice(cols, rows, wide):
+    def prepare(cwd):
+        parts = ["界" * 30] * 3 if wide else ["client-projects-archive"] * 5
+        directory = cwd.joinpath(*parts)
+        directory.mkdir(parents=True)
+        target = directory / "my-project"
+        target.mkdir()
+        (target / "keep.txt").write_text("existing")
+        return directory
+    with Screen(cols, rows, prepare) as s:
+        initial = s.text()
+        s.keys("Down", "Down", "Down", pause=0.1)
+        bad = []
+        last = ""
+        for index in range(45):
+            s.keys("Down", pause=0.025)
+            last = s.text()
+            border = next((line for line in last.splitlines() if line.startswith("└") and "┘└" in line), "")
+            if len(CURSOR.findall(last)) != 1 or any(mark in border for mark in ("[ ]", "[✓]", "›", "█")):
+                bad.append(index)
+        return "not empty" in initial and not bad, f"long {'CJK' if wide else 'ASCII'} folder notice preserves cursor and borders; failures {bad}", initial + "\n---\n" + last
+
+
+def wide_review_path(cols, rows):
+    parts = ["界" * 30] * 3
+    def prepare(cwd):
+        directory = cwd.joinpath(*parts)
+        directory.mkdir(parents=True)
+        (directory / "package.json").write_text('{"name":"test","packageManager":"pnpm@10.11.0"}')
+        return directory
+    with Screen(cols, rows, prepare, "merge .") as s:
+        s.keys("Enter", pause=0.3)
+        text = s.text()
+        expected = str(s.cwd.joinpath(*parts))
+        return "Review" in text and expected in re.sub(r"\s+", "", text), "wide folder path stays complete in Review", text
+
+
 def wide_failure(cols, rows, kind):
     def prepare(cwd):
         script = cwd / "pnpm"
@@ -670,6 +706,9 @@ CHECKS = {
                         ("1 repeated navigation", stable_navigation),
                         ("1 paste in name", paste_name_middle),
                         ("1 long name layout", long_name_layout),
+                        ("1 long ASCII folder notice", lambda c,r: long_folder_notice(c,r,False)),
+                        ("1 long CJK folder notice", lambda c,r: long_folder_notice(c,r,True)),
+                        ("14 wide review path", wide_review_path),
                         ("2 paste control codes", paste_control_codes),
                         ("11 name cursor after review", name_cursor_review),
                         ("13 resize failure scroll", failure_resize_scroll),

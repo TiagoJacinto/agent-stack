@@ -121,6 +121,23 @@ const scenarios = [
       "13 tabbed failure 181x49",
     ],
   ],
+  [
+    "Keep the display intact beside a long directory notice",
+    "I open a non-empty target from a long folder path",
+    "the notice, feature rows, and cursor remain visible",
+    [
+      "1 long ASCII folder notice 80x24",
+      "1 long ASCII folder notice 181x49",
+      "1 long CJK folder notice 80x24",
+      "1 long CJK folder notice 181x49",
+    ],
+  ],
+  [
+    "Review a wide folder path",
+    "I open review for a folder whose path contains wide characters",
+    "the complete folder path is visible in review",
+    ["14 wide review path 80x24", "14 wide review path 181x49"],
+  ],
 ] as const;
 
 describeFeature(feature, ({ Scenario, AfterEachScenario }) => {

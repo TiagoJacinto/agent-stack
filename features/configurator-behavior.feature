@@ -70,3 +70,13 @@ Feature: Operate the configurator in a terminal
     Given the built configurator is available
     When the package manager reports wide characters and tabs
     Then the failure screen keeps the output and recovery steps visible
+
+  Scenario: Keep the display intact beside a long directory notice
+    Given the built configurator is available
+    When I open a non-empty target from a long folder path
+    Then the notice, feature rows, and cursor remain visible
+
+  Scenario: Review a wide folder path
+    Given the built configurator is available
+    When I open review for a folder whose path contains wide characters
+    Then the complete folder path is visible in review

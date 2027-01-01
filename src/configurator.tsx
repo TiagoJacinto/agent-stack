@@ -332,14 +332,17 @@ function ConfiguratorApp({
   const tree = lockDependencies(baseTree);
   const folderError = folderProblem(name.trim() || "my-project", options.command);
   const notice = error ?? folderError;
-  const treeHeight = Math.max(
-    4,
-    height -
-      10 -
-      (notice
-        ?.split("\n")
-        .reduce((lines, line) => lines + Math.max(1, Math.ceil(line.length / width)), 0) ?? 0),
+  const noticeLines = useMemo(
+    () =>
+      notice === undefined
+        ? []
+        : notice
+            .replace(/\r\n?/g, "\n")
+            .split("\n")
+            .flatMap((line) => wrapTerminalLine(line, Math.max(1, width))),
+    [notice, width],
   );
+  const treeHeight = Math.max(4, height - 10 - noticeLines.length);
   const detailsWidth = Math.max(22, Math.floor(width * 0.34));
   const chosenCount = selection.features.filter((feature) =>
     tree.some(function contains(node): boolean {
@@ -807,7 +810,9 @@ function ConfiguratorApp({
           </text>
         ))}
       </box>
-      {notice !== undefined && <text>{notice}</text>}
+      {noticeLines.map((line, index) => (
+        <text key={index}>{line || " "}</text>
+      ))}
       <box flexDirection="row" flexGrow={1}>
         <box
           flexDirection="column"
@@ -947,15 +952,20 @@ function detailsFor(options: {
 
 function wrapReview(heading: string, value: string, width: number): string[] {
   const indent = 22;
+  const available = Math.max(1, width - indent);
   const lines = [heading.padEnd(indent)];
   for (const word of value.split(" ")) {
+    const parts = wrapTerminalLine(word, available);
     let current = lines.at(-1) ?? "";
-    if (current.length > indent && current.length + word.length + 1 > width) {
+    if (
+      terminalWidth(current) > indent &&
+      terminalWidth(current) + 1 + terminalWidth(parts[0] ?? "") > width
+    ) {
       current = " ".repeat(indent);
       lines.push(current);
     }
-    const parts = word.match(new RegExp(".{1," + Math.max(1, width - indent) + "}", "gu")) ?? [""];
-    lines[lines.length - 1] = current + (current.length > indent ? " " : "") + parts[0];
+    lines[lines.length - 1] =
+      current + (terminalWidth(current) > indent ? " " : "") + (parts[0] ?? "");
     lines.push(...parts.slice(1).map((part) => " ".repeat(indent) + part));
   }
   return lines;
