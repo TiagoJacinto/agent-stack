@@ -197,11 +197,15 @@ describe("missing pnpm and failed install", () => {
     const workspace = await mkdtemp(join(tmpdir(), "agent-stack-bun-ultracite-"));
     try {
       const created = await runCli(
-        ["--name", "bun-project", "--preset", "minimum", "--package-manager", "bun"],
+        ["--name", "bun-project", "--features", "none", "--package-manager", "bun"],
         workspace,
         process.env,
       );
       expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+      const before = JSON.parse(
+        await readFile(join(workspace, "bun-project", "package.json"), "utf8"),
+      ) as { devDependencies?: Record<string, string> };
+      expect(before.devDependencies ?? {}).not.toHaveProperty("oxlint");
       const merged = await runCli(
         ["merge", "bun-project", "--features", "ultracite"],
         workspace,
@@ -257,8 +261,8 @@ describe("missing pnpm and failed install", () => {
     ["bun", "pnpm"],
     ["pnpm", "bun"],
   ] as const)(
-    "uses the on-screen package manager when merging a %s project as %s",
-    { timeout: 180_000 },
+    "refuses to switch a %s project to %s from the merge screen",
+    { timeout: 60_000 },
     async (createdWith, chosen) => {
       const workspace = await mkdtemp(join(tmpdir(), "agent-stack-merge-override-"));
       try {
@@ -268,31 +272,53 @@ describe("missing pnpm and failed install", () => {
           process.env,
         );
         expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+        const before = await readFile(join(workspace, "project", "package.json"), "utf8");
         const cycles =
           chosen === "bun" ? ["tab", "tab", "right"] : ["tab", "tab", "right", "right"];
         const merged = await runMergePty(
           workspace,
           [...cycles, "tab", "right", "enter", "enter"],
           ["merge", "project"],
-          180_000,
+          60_000,
         );
-        if (chosen === "bun") {
-          expect(merged.code, merged.output).toBe(0);
-          expect(merged.output).toContain("using bun");
-          expect(merged.output).toContain("--package-manager bun");
-        } else {
-          expect(merged.output).toContain("pnpm install");
-          expect(merged.output).not.toContain("using bun");
-        }
+        expect(merged.code, merged.output).not.toBe(0);
+        expect(merged.output).toContain(`This project uses ${createdWith}`);
+        expect(merged.output).toContain(`switch the package manager to ${chosen}`);
+        expect(await readFile(join(workspace, "project", "package.json"), "utf8")).toBe(before);
         const manifest = JSON.parse(
           await readFile(join(workspace, "project", ".agent-stack/manifest.json"), "utf8"),
         ) as { packageManager: string };
-        expect(manifest.packageManager).toBe(chosen);
+        expect(manifest.packageManager).toBe(createdWith);
       } finally {
         await rm(workspace, { recursive: true, force: true });
       }
     },
   );
+
+  it("refuses --package-manager pnpm on a Bun project before writing", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-merge-refuse-"));
+    try {
+      const created = await runCli(
+        ["--name", "bun-project", "--preset", "minimum", "--package-manager", "bun"],
+        workspace,
+        process.env,
+      );
+      expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+      const before = await readFile(join(workspace, "bun-project", "package.json"), "utf8");
+      const merged = await runCli(
+        ["merge", "bun-project", "--preset", "minimum", "--package-manager", "pnpm"],
+        workspace,
+        process.env,
+      );
+      const output = `${merged.stdout}${merged.stderr}`;
+      expect(merged.code, output).not.toBe(0);
+      expect(output).toContain("This project uses bun");
+      expect(output).toContain("switch the package manager to pnpm");
+      expect(await readFile(join(workspace, "bun-project", "package.json"), "utf8")).toBe(before);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
 });
 
 async function runMergePty(
@@ -421,6 +447,7 @@ else:
             status = os.waitpid(pid, 0)[1]
         except ChildProcessError:
             status = 1
+print("ALIVE:" + ("1" if alive else "0"))
 print(render(out))
 print("---OUTPUT---")
 sys.stdout.buffer.write(out)
@@ -438,12 +465,11 @@ raise SystemExit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     child.once("error", reject);
     child.once("close", (code) => {
-      const [screen = "", output = stdout] = stdout.split("---OUTPUT---\n");
       done({
-        alive: timeoutMs <= 15_000 ? stdout.includes("Merge agent stack") : code === 0,
+        alive: stdout.includes("ALIVE:1"),
         code,
-        screen,
-        output: `${screen}\n${output}${stderr}`,
+        screen: stdout,
+        output: `${stdout}${stderr}`,
       });
     });
   });

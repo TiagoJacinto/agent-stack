@@ -93,10 +93,16 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
 
   const projectName = normalizePackageName(basename(directory));
   const installed = await readInstalled(directory);
-  const detected =
-    options.packageManagerExplicit === true
-      ? undefined
-      : await detectMergePackageManager(directory);
+  const detected = await detectMergePackageManager(directory);
+  if (
+    options.packageManagerExplicit === true &&
+    detected !== undefined &&
+    detected !== options.selection.packageManager
+  ) {
+    throw new Error(
+      `This project uses ${detected}. Merge does not switch the package manager to ${options.selection.packageManager}.`,
+    );
+  }
   const packageManager =
     options.packageManagerExplicit === true
       ? options.selection.packageManager
