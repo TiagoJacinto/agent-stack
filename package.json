@@ -27,7 +27,8 @@
     "test": "bun run build && vitest run",
     "test:unit": "vitest run tests/generator.test.ts",
     "test:acceptance": "bun run build && vitest run tests/create-minimum-project.acceptance.test.ts tests/non-interactive-cli.acceptance.test.ts tests/project-ratings.acceptance.test.ts tests/strict-lint.acceptance.test.ts",
-    "check": "bun run format:check && bun run lint && bun run typecheck && bun run test"
+    "test:packed-install": "bash scripts/check-packed-npm-install.sh",
+    "check": "bash scripts/require-pnpm-for-check.sh && bun run format:check && bun run lint && bun run typecheck && bun run test"
   },
   "engines": {
     "node": ">=24"
@@ -41,6 +42,21 @@
     "react": "19.3.1",
     "semver": "^7.8.6"
   },
+  "optionalDependencies": {
+    "@opentui/core-darwin-arm64": "0.9.19",
+    "@opentui/core-darwin-x64": "0.9.19",
+    "@opentui/core-linux-arm64": "0.9.19",
+    "@opentui/core-linux-arm64-musl": "0.9.19",
+    "@opentui/core-linux-x64": "0.9.19",
+    "@opentui/core-linux-x64-musl": "0.9.19",
+    "@opentui/core-win32-arm64": "0.9.19",
+    "@opentui/core-win32-x64": "0.9.19"
+  },
+  "bundleDependencies": [
+    "@opentui/core",
+    "@opentui/react",
+    "react"
+  ],
   "devDependencies": {
     "@amiceli/vitest-cucumber": "^7.0.0",
     "@antithesishq/bombadil": "0.9.0",

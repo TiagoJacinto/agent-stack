@@ -307,7 +307,7 @@ checks["typing a relative merge directory keeps the screen open"] = (
     and merge_alive
     and "Merge agent stack" in merge_screen
     and "proj" in merge_screen
-    and "auto (detected from project)" in merge_screen
+    and "auto (bun)" in merge_screen
     and "[x] pnpm" not in merge_screen
     and "typescript-node-pnpm" not in merge_screen
 )

@@ -1,7 +1,7 @@
 /* @jsxImportSource @opentui/react */
 import { createCliRenderer } from "@opentui/core";
 import { createRoot, useKeyboard, usePaste, useTerminalDimensions } from "@opentui/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   omitFeatures,
@@ -31,6 +31,11 @@ import {
 } from "./configurator-model.js";
 import { ScrollView } from "./opentui/scroll-view.js";
 import { TreeSelect } from "./opentui/tree-select.js";
+import {
+  inspectMergePackageManager,
+  mergePackageManagerLabel,
+  type MergePackageManagerInspection,
+} from "./generator.js";
 import type { SuggestionId } from "./ratings.js";
 
 export interface ConfiguratorOptions {
@@ -163,11 +168,33 @@ function ConfiguratorApp({
   );
   const [error, setError] = useState<string | undefined>();
   const [warningAccepted, setWarningAccepted] = useState(false);
+  const [mergeInspection, setMergeInspection] = useState<MergePackageManagerInspection | undefined>(
+    undefined,
+  );
   const autoMergePackageManager =
     options.command === "merge" && options.packageManager === undefined && !packageManagerChanged;
   const packageManagerLabel = autoMergePackageManager
-    ? "auto (detected from project)"
+    ? mergeInspection === undefined
+      ? "auto"
+      : mergePackageManagerLabel(mergeInspection)
     : packageManager;
+
+  useEffect(() => {
+    if (options.command !== "merge") return;
+    const directory = name.trim();
+    if (directory.length === 0) {
+      setMergeInspection({ status: "none" });
+      return;
+    }
+    let cancelled = false;
+    setMergeInspection(undefined);
+    void inspectMergePackageManager(directory).then((inspection) => {
+      if (!cancelled) setMergeInspection(inspection);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [name, options.command]);
 
   const treeRatings = preset === undefined ? ratings : emptyRatings;
   const tree = useMemo(
@@ -213,6 +240,18 @@ function ConfiguratorApp({
       setError("Project directory is required.");
       setPage("configure");
       setFocus("name");
+      return;
+    }
+    if (autoMergePackageManager && mergeInspection === undefined) {
+      setError("Wait for package manager detection to finish.");
+      setPage("configure");
+      setFocus("package-manager");
+      return;
+    }
+    if (autoMergePackageManager && mergeInspection?.status === "ambiguous") {
+      setError(`Both ${mergeInspection.sources.join(" and ")} are present. Choose pnpm or bun.`);
+      setPage("configure");
+      setFocus("package-manager");
       return;
     }
     if (warnings.length > 0 && !warningAccepted) {

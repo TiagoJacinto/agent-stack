@@ -93,7 +93,8 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
 
   const projectName = normalizePackageName(basename(directory));
   const installed = await readInstalled(directory);
-  const detected = await detectMergePackageManager(directory);
+  const inspection = await inspectMergePackageManager(directory);
+  const detected = inspection.status === "detected" ? inspection : undefined;
   if (
     options.packageManagerExplicit === true &&
     detected !== undefined &&
@@ -102,6 +103,9 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     throw new Error(
       `This project uses ${detected.packageManager} (from ${detected.source}). Merge does not switch the package manager to ${options.selection.packageManager}.`,
     );
+  }
+  if (options.packageManagerExplicit !== true && inspection.status === "ambiguous") {
+    throw new Error(ambiguousPackageManagerMessage(inspection.sources));
   }
   const packageManager =
     options.packageManagerExplicit === true
@@ -441,31 +445,52 @@ export interface DetectedMergePackageManager {
   readonly source: string;
 }
 
+export type MergePackageManagerInspection =
+  | ({ readonly status: "detected" } & DetectedMergePackageManager)
+  | { readonly status: "ambiguous"; readonly sources: readonly string[] }
+  | { readonly status: "none" }
+  | { readonly status: "unreadable" };
+
 /**
  * Manifest, then package.json, then lockfiles. Unreadable or invalid paths
- * count as nothing detected; merge reports the real error. Both lockfiles
- * together are ambiguous and count as nothing detected.
+ * stay unreadable so the screen does not claim pnpm. Both lockfiles
+ * together are ambiguous unless a stronger hint already decided.
  */
-export async function detectMergePackageManager(
+export async function inspectMergePackageManager(
   directory: string,
-): Promise<DetectedMergePackageManager | undefined> {
+): Promise<MergePackageManagerInspection> {
   try {
     const resolved = resolve(directory);
     const installed = await readInstalled(resolved);
     if (installed !== undefined) {
       return {
+        status: "detected",
         packageManager: installed.packageManager,
         source: ".agent-stack/manifest.json",
       };
     }
     const fromPackageJson = await readPackageJsonPackageManager(resolved);
     if (fromPackageJson !== undefined) {
-      return { packageManager: fromPackageJson, source: "package.json" };
+      return { status: "detected", packageManager: fromPackageJson, source: "package.json" };
     }
     return await readLockfilePackageManager(resolved);
   } catch {
-    return undefined;
+    return { status: "unreadable" };
   }
+}
+
+export function ambiguousPackageManagerMessage(sources: readonly string[]): string {
+  return (
+    `Both ${sources.join(" and ")} are present, so the package manager is ambiguous. ` +
+    `Pass --package-manager pnpm or --package-manager bun.`
+  );
+}
+
+export function mergePackageManagerLabel(inspection: MergePackageManagerInspection): string {
+  if (inspection.status === "detected") return `auto (${inspection.packageManager})`;
+  if (inspection.status === "ambiguous") return "choose pnpm or bun";
+  if (inspection.status === "unreadable") return "auto";
+  return "auto (pnpm)";
 }
 
 async function readPackageJsonPackageManager(
@@ -483,17 +508,23 @@ async function readPackageJsonPackageManager(
 
 async function readLockfilePackageManager(
   directory: string,
-): Promise<DetectedMergePackageManager | undefined> {
+): Promise<MergePackageManagerInspection> {
   const bunLock = (await fileExists(directory, "bun.lock"))
     ? "bun.lock"
     : (await fileExists(directory, "bun.lockb"))
       ? "bun.lockb"
       : undefined;
   const pnpmLock = (await fileExists(directory, "pnpm-lock.yaml")) ? "pnpm-lock.yaml" : undefined;
-  if (bunLock !== undefined && pnpmLock !== undefined) return undefined;
-  if (bunLock !== undefined) return { packageManager: "bun", source: bunLock };
-  if (pnpmLock !== undefined) return { packageManager: "pnpm", source: pnpmLock };
-  return undefined;
+  if (bunLock !== undefined && pnpmLock !== undefined) {
+    return { status: "ambiguous", sources: [bunLock, pnpmLock] };
+  }
+  if (bunLock !== undefined) {
+    return { status: "detected", packageManager: "bun", source: bunLock };
+  }
+  if (pnpmLock !== undefined) {
+    return { status: "detected", packageManager: "pnpm", source: pnpmLock };
+  }
+  return { status: "none" };
 }
 
 async function fileExists(directory: string, name: string): Promise<boolean> {

@@ -157,7 +157,7 @@ async function main(): Promise<void> {
       }
     } else {
       await ensureInteractiveRuntime();
-      const { runConfigurator } = await import("./configurator.js");
+      const { runConfigurator } = await loadConfigurator();
       const configured = await runConfigurator({
         command: options.command,
         name: projectName,
@@ -422,6 +422,21 @@ function bunMeetsMinimum(version: string): boolean {
     if (left !== right) return left > right;
   }
   return true;
+}
+
+async function loadConfigurator(): Promise<typeof import("./configurator.js")> {
+  try {
+    return await import("./configurator.js");
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/Cannot find (?:package|module) '(?:@opentui\/|react(?:-reconciler)?)/.test(detail)) {
+      throw new Error(
+        `Interactive configuration requires the bundled OpenTUI and React packages. Reinstall create-better-agent-stack, or use --no-interactive with flags. ${detail}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
 }
 
 async function ensureInteractiveRuntime(): Promise<void> {
