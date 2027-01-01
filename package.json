@@ -1,6 +1,6 @@
 {
   "name": "create-better-agent-stack",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Progressively scaffold verified, agent-ready TypeScript projects.",
   "repository": {
     "type": "git",
