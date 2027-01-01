@@ -284,6 +284,60 @@ describe("rating options", () => {
     });
   });
 
+  it("rejects an invalid rating in a TTY without opening the configurator", async () => {
+    const workspace = await temporaryDirectory();
+    const script = `
+import fcntl, os, pty, select, struct, termios, time, sys
+cwd, cli = sys.argv[1], sys.argv[2]
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(cwd)
+    os.environ["TERM"] = "xterm-256color"
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    os.execvp("node", ["node", cli, "--name", "rejected", "--danger", "11"])
+out = b""
+end = time.time() + 8
+status = None
+while time.time() < end:
+    if select.select([fd], [], [], 0.05)[0]:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            break
+        out += chunk
+    waited = os.waitpid(pid, os.WNOHANG)
+    if waited[0] == pid:
+        status = waited[1]
+        break
+if status is None:
+    waited = os.waitpid(pid, 0)
+    status = waited[1]
+sys.stdout.buffer.write(out)
+raise SystemExit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
+`;
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+      (done, reject) => {
+        const child = spawn("python3", ["-c", script, workspace, resolve("dist/cli.js")], {
+          cwd: workspace,
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+        child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+        child.once("error", reject);
+        child.once("close", (code) => done({ code, stdout, stderr }));
+      },
+    );
+
+    const output = `${result.stdout}${result.stderr}`;
+    expect(result.code, output).not.toBe(0);
+    expect(output).toMatch(/--danger.*0 to 10/);
+    expect(output).not.toContain("Create better agent stack");
+    expect(await readdir(workspace)).toEqual([]);
+  });
+
   it("reports each rating suggestion, with flags and no prompts", async () => {
     const workspace = await temporaryDirectory();
     const result = await runCli(
@@ -296,6 +350,7 @@ describe("rating options", () => {
     expect(result.stdout).toContain("- strict-types: added (danger 8)");
     expect(result.stdout).toContain("--danger 8");
     expect(result.stdout).toContain("--without typed-errors");
+    expect(result.stdout).toContain("--no-interactive");
     expect(result.stdout).toContain(
       "- independent review: added (danger 8), an agent instruction that no check enforces",
     );
@@ -643,15 +698,44 @@ describe("the record after a check is removed by hand", () => {
     const project = await created(...ratings);
     const contents = await packageOf(project);
     const remaining = without(contents.scripts, scripts);
+    const check = (contents.scripts["check"] ?? "")
+      .split(" && ")
+      .filter(
+        (command) =>
+          !scripts.some(
+            (script) => command === `pnpm ${script}` || command === `bun run ${script}`,
+          ),
+      )
+      .join(" && ");
     const edited: Package = {
       ...contents,
-      // Keep the generated fixture executable after removing the selected tool.
-      // The CLI verifies merged projects immediately, so this test-owned project
-      // needs a valid check script while still asserting the removed tool scripts.
-      scripts: { ...remaining, check: "true" },
+      scripts: { ...remaining, check },
       devDependencies: without(contents.devDependencies, dependencies),
     };
     await writeFile(join(project, "package.json"), JSON.stringify(edited));
+    if ((dependencies as readonly string[]).includes("vitest")) {
+      const tsconfig = JSON.parse(await read(project, "tsconfig.json")) as {
+        compilerOptions?: { types?: string[] };
+      };
+      tsconfig.compilerOptions = {
+        ...tsconfig.compilerOptions,
+        types: (tsconfig.compilerOptions?.types ?? []).filter(
+          (entry) => entry !== "vitest/globals",
+        ),
+      };
+      await writeFile(join(project, "tsconfig.json"), JSON.stringify(tsconfig));
+      for (const name of await readdir(join(project, "tests"))) {
+        await rm(join(project, "tests", name));
+      }
+    }
+    if ((dependencies as readonly string[]).includes("fast-check")) {
+      for (const name of await readdir(join(project, "tests"))) {
+        const path = join(project, "tests", name);
+        if ((await readFile(path, "utf8")).includes("fast-check")) {
+          await rm(path);
+        }
+      }
+    }
     return { project, edited };
   };
   const expectRecorded = async (

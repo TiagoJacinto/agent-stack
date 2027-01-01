@@ -2,9 +2,12 @@
 
 import { createInterface } from "node:readline/promises";
 import { execFile, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { stdin, stdout } from "node:process";
-import { resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -90,6 +93,9 @@ async function main(): Promise<void> {
   if (options.packageManager !== undefined) selectPackageManager(options.packageManager);
   const preselectedFeatures =
     options.features === undefined ? [] : parseFeatureList(options.features);
+  if (!options.nonInteractive && hasCompleteFlags(options)) {
+    options = { ...options, nonInteractive: true };
+  }
   if (
     !options.nonInteractive &&
     !stdin.isTTY &&
@@ -109,6 +115,9 @@ async function main(): Promise<void> {
       ? []
       : ratingNames.filter((name) => options.ratings[name] === undefined);
   checkDeclined(options.without, options.ratings, preselectedFeatures, unasked);
+  if (preselectedFeatures.length > 0) {
+    createFeatureSelection(preselectedFeatures);
+  }
   if (!options.nonInteractive && !stdin.isTTY) {
     throw new Error("Interactive configuration requires a TTY. Use --no-interactive with flags.");
   }
@@ -119,6 +128,12 @@ async function main(): Promise<void> {
     if (projectName !== undefined) validateProjectName(projectName);
     let targetDirectory =
       options.command === "create" ? resolve(projectName ?? "my-project") : options.targetDirectory;
+    if (options.command === "create" && projectName !== undefined) {
+      if (targetDirectory === undefined) {
+        throw new Error("--name is required when creating a project non-interactively.");
+      }
+      await ensureTargetDirectoryIsEmpty(targetDirectory);
+    }
     if (
       options.command === "merge" &&
       options.nonInteractive &&
@@ -219,27 +234,15 @@ async function installAndCheck(directory: string, packageManager: PackageManager
       return;
     }
     try {
-      // Merge has just edited package.json. A frozen lockfile, the CI default, cannot match yet.
-      await executeFile("pnpm", ["install", "--no-frozen-lockfile"], {
-        cwd: directory,
-        timeout: 120_000,
-        encoding: "utf8",
-      });
-      await executeFile("pnpm", ["check"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
+      await runPnpm("pnpm", directory, process.env);
     } catch (error) {
       if (!isMissingExecutable(error)) throw error;
-      // The release runner has Node and no pnpm.
-      const pnpm = `pnpm@${packageManagerVersions.pnpm}`;
-      await executeFile("npm", ["exec", "--yes", pnpm, "--", "install", "--no-frozen-lockfile"], {
-        cwd: directory,
-        timeout: 120_000,
-        encoding: "utf8",
-      });
-      await executeFile("npm", ["exec", "--yes", pnpm, "--", "check"], {
-        cwd: directory,
-        timeout: 120_000,
-        encoding: "utf8",
-      });
+      const pnpm = await resolvePnpm();
+      const env = {
+        ...process.env,
+        PATH: `${dirname(pnpm)}${delimiter}${process.env.PATH ?? ""}`,
+      };
+      await runPnpm(pnpm, directory, env);
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -260,11 +263,71 @@ function isMissingExecutable(error: unknown): boolean {
 }
 
 function commandErrorText(error: unknown): string {
-  if (error === null || typeof error !== "object" || !("stderr" in error)) return "";
-  const stderr = error.stderr;
-  if (typeof stderr === "string") return stderr.trim();
-  if (stderr instanceof Uint8Array) return new TextDecoder().decode(stderr).trim();
+  if (error === null || typeof error !== "object") return "";
+  return [readCommandStream(error, "stderr"), readCommandStream(error, "stdout")]
+    .filter((part) => part !== "")
+    .join("\n");
+}
+
+function readCommandStream(error: object, key: "stderr" | "stdout"): string {
+  if (!(key in error)) return "";
+  const value = (error as { stderr?: unknown; stdout?: unknown })[key];
+  if (typeof value === "string") return value.trim();
+  if (value instanceof Uint8Array) return new TextDecoder().decode(value).trim();
   return "";
+}
+
+let cachedPnpm: string | undefined;
+
+async function runPnpm(pnpm: string, directory: string, env: NodeJS.ProcessEnv): Promise<void> {
+  // Merge has just edited package.json. A frozen lockfile, the CI default, cannot match yet.
+  await executeFile(pnpm, ["install", "--no-frozen-lockfile", "--prefer-offline"], {
+    cwd: directory,
+    timeout: 120_000,
+    encoding: "utf8",
+    env,
+  });
+  await executeFile(pnpm, ["check"], {
+    cwd: directory,
+    timeout: 120_000,
+    encoding: "utf8",
+    env,
+  });
+}
+
+async function resolvePnpm(): Promise<string> {
+  if (cachedPnpm !== undefined) return cachedPnpm;
+  const prefix = join(tmpdir(), `create-better-agent-stack-pnpm-${packageManagerVersions.pnpm}`);
+  const binary = join(prefix, "node_modules", ".bin", "pnpm");
+  if (!existsSync(binary)) {
+    await mkdir(prefix, { recursive: true });
+    await executeFile(
+      "npm",
+      [
+        "install",
+        "--prefix",
+        prefix,
+        "--no-fund",
+        "--no-audit",
+        `pnpm@${packageManagerVersions.pnpm}`,
+      ],
+      { timeout: 120_000, encoding: "utf8" },
+    );
+  }
+  cachedPnpm = binary;
+  return binary;
+}
+
+function hasCompleteFlags(options: CliOptions): boolean {
+  const hasSelection =
+    options.preset !== undefined ||
+    options.features !== undefined ||
+    Object.keys(options.ratings).length > 0 ||
+    options.without.length > 0;
+  if (!hasSelection) return false;
+  return options.command === "merge"
+    ? options.targetDirectory !== undefined
+    : options.name !== undefined;
 }
 
 function parseArguments(arguments_: readonly string[]): CliOptions {
@@ -471,17 +534,25 @@ function recreateCommand(options: {
     options.command === "merge"
       ? shellQuote(options.targetDirectory)
       : `--name ${shellQuote(options.projectName ?? options.targetDirectory.split("/").at(-1) ?? "my-project")}`;
-  const parts = ["create-better-agent-stack", options.command, target];
+  const parts = ["create-better-agent-stack", options.command, target, "--no-interactive"];
   if (options.selection.mode === "preset") {
     parts.push(`--preset ${options.selection.preset}`);
   } else {
-    parts.push(`--features ${options.selection.requested.join(",") || "none"}`);
+    const omitted = new Set(options.selection.omitted);
+    const requested = options.selection.requested.filter((feature) => !omitted.has(feature));
+    parts.push(`--features ${requested.join(",") || "none"}`);
     for (const name of ratingNames) {
       const value = options.ratings[name];
       if (value !== undefined) parts.push(`--${name} ${value}`);
     }
-    if (options.declined.size > 0) {
-      parts.push(`--without ${[...options.declined].join(",")}`);
+    const suggested = new Set(suggestions(options.ratings).map(({ id }) => id));
+    const declined = [...options.declined].filter((id) => {
+      if (!suggested.has(id)) return false;
+      if (isInstruction(id)) return true;
+      return !requested.includes(id);
+    });
+    if (declined.length > 0) {
+      parts.push(`--without ${declined.join(",")}`);
     }
   }
   parts.push(`--package-manager ${options.selection.packageManager}`);

@@ -1488,11 +1488,19 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
     });
 
     When("I close and open the Linting branch", async () => {
+      const closed = await runConfiguratorPty(
+        requireState(workspace, "The workspace was not created."),
+        "screen-project",
+        ["down", "down", "down", "left"],
+      );
+      expect(closed).toContain("Linting");
+      expect(closed).not.toContain("Anti-slop");
       screen = await runConfiguratorPty(
         requireState(workspace, "The workspace was not created."),
         "screen-project",
         ["down", "down", "down", "left", "right"],
       );
+      expect(screen).toContain("Anti-slop");
     });
 
     And("I toggle Formatting", async () => {

@@ -158,8 +158,103 @@ checks = {
     "resize back to 80x24": "80x24" in back_screen and "Features" in back_screen,
     "review appears before create": "Review and create" in review_screen,
     "project was created in the PTY": os.path.isfile(os.path.join(project, "package.json")),
-    "recreate command printed": "Recreate:" in screen,
+    "recreate command printed": "Recreate:" in screen and "--no-interactive" in screen,
 }
+
+# Complete flags in a TTY must not open the configurator.
+flag_work = tempfile.mkdtemp(prefix="agent-stack-flags-")
+flag_run = subprocess.run(
+    ["node", cli, "create", "--name", "flag-project", "--preset", "minimum", "--package-manager", "bun"],
+    cwd=flag_work,
+    capture_output=True,
+    text=True,
+    timeout=180,
+)
+# The check above is not a TTY. Drive the same flags through a PTY.
+flag_pid, flag_fd = pty.fork()
+if flag_pid == 0:
+    os.chdir(flag_work)
+    os.environ["TERM"] = "xterm-256color"
+    set_size(0, 24, 80)
+    os.execvp("node", ["node", cli, "create", "--name", "tty-flags", "--preset", "minimum", "--package-manager", "bun"])
+flag_out = b""
+flag_deadline = time.time() + 180
+while time.time() < flag_deadline:
+    if select.select([flag_fd], [], [], 0.2)[0]:
+        try:
+            chunk = os.read(flag_fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        flag_out += chunk
+    waited = os.waitpid(flag_pid, os.WNOHANG)
+    if waited[0] == flag_pid:
+        break
+flag_text = flag_out.decode(errors="replace")
+checks["complete flags in a TTY skip the UI"] = (
+    flag_run.returncode == 0
+    and "Create better agent stack" not in flag_text
+    and os.path.isfile(os.path.join(flag_work, "tty-flags", "package.json"))
+)
+try:
+    os.kill(flag_pid, signal.SIGTERM)
+except ProcessLookupError:
+    pass
+shutil.rmtree(flag_work, ignore_errors=True)
+
+# Conflicting compiler flags must fail before the UI and leave the terminal usable.
+conflict = subprocess.run(
+    ["node", cli, "create", "--name", "conflict", "--features", "react-compiler-babel,react-compiler-oxc"],
+    cwd=work,
+    capture_output=True,
+    text=True,
+    timeout=15,
+)
+checks["conflicting compiler flags fail before the UI"] = (
+    conflict.returncode != 0 and "mutually exclusive" in (conflict.stderr + conflict.stdout)
+)
+conflict_pid, conflict_fd = pty.fork()
+if conflict_pid == 0:
+    os.chdir(work)
+    os.environ["TERM"] = "xterm-256color"
+    set_size(0, 24, 80)
+    os.execvp(
+        "node",
+        ["node", cli, "create", "--name", "conflict-tty", "--features", "react-compiler-babel,react-compiler-oxc"],
+    )
+conflict_out = b""
+conflict_deadline = time.time() + 10
+conflict_exited = False
+while time.time() < conflict_deadline:
+    if select.select([conflict_fd], [], [], 0.2)[0]:
+        try:
+            chunk = os.read(conflict_fd, 4096)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            break
+        conflict_out += chunk
+    waited = os.waitpid(conflict_pid, os.WNOHANG)
+    if waited[0] == conflict_pid:
+        conflict_exited = True
+        break
+if not conflict_exited:
+    try:
+        waited = os.waitpid(conflict_pid, os.WNOHANG)
+        conflict_exited = waited[0] == conflict_pid
+    except ChildProcessError:
+        conflict_exited = True
+conflict_text = conflict_out.decode(errors="replace")
+checks["conflicting compiler flags in a TTY exit without hanging"] = (
+    conflict_exited
+    and "Create better agent stack" not in conflict_text
+    and "mutually exclusive" in conflict_text
+)
+try:
+    os.kill(conflict_pid, signal.SIGTERM)
+except ProcessLookupError:
+    pass
 
 # Packed tarball launch the way bun create does.
 packed = subprocess.run(["npm", "pack", "--silent"], cwd=repo, capture_output=True, text=True, timeout=120)

@@ -87,7 +87,23 @@ export async function runConfigurator(options: ConfiguratorOptions): Promise<Con
       reject(error);
     };
 
-    root.render(<ConfiguratorApp options={options} onFinish={finish} onCancel={cancel} />);
+    const restore = (error: unknown): void => {
+      cancel(error instanceof Error ? error : new Error(String(error)));
+    };
+    process.once("uncaughtException", restore);
+    process.once("unhandledRejection", restore);
+    try {
+      resolveConfiguratorSelection({
+        preset: isPreset(options.preset) ? options.preset : undefined,
+        selected: options.features,
+        packageManager: isPackageManager(options.packageManager) ? options.packageManager : "pnpm",
+        ratings: options.ratings,
+        without: options.without,
+      });
+      root.render(<ConfiguratorApp options={options} onFinish={finish} onCancel={cancel} />);
+    } catch (error) {
+      restore(error);
+    }
   });
 }
 
@@ -256,10 +272,11 @@ function ConfiguratorApp({
         applyPreset(cyclePreset(preset, direction));
       } else if (preset === undefined && ratingNames.includes(focus as RatingName)) {
         const rating = focus as RatingName;
-        setRatings((current) => ({
-          ...current,
-          [rating]: cycleRating(current[rating], direction),
-        }));
+        setRatings((current) => {
+          const next = { ...current, [rating]: cycleRating(current[rating], direction) };
+          if (next[rating] === undefined) delete next[rating];
+          return next;
+        });
       }
     }
   });
@@ -337,6 +354,11 @@ function ConfiguratorApp({
         ))}
       </box>
       <text>↑↓ move ←→ branch space toggle tab fields enter review esc/^C cancel</text>
+      {preset !== undefined && (
+        <text>
+          Ratings are inactive while a preset is selected. Choose individual features to rate.
+        </text>
+      )}
       {error !== undefined && <text fg="#EF4444">{error}</text>}
       <box flexDirection="row" flexGrow={1}>
         <box flexDirection="column" flexGrow={1} border borderStyle="single" title="Features">
