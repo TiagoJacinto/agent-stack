@@ -53,7 +53,10 @@ export function lockReason(
   try {
     const resolution = resolveCapabilities(capabilityGraph, requested);
     const requiredBy = resolution.dependencies[id]?.requiredBy ?? [];
-    if (requiredBy.length > 0) return requiredBy.join(", ");
+    if (requiredBy.length > 0)
+      return requiredBy
+        .map((id) => featureCatalog.find((item) => item.id === id)?.label)
+        .join(", ");
   } catch {
     // Incompatible requested sets still need a lock reason on the row.
   }

@@ -2824,3 +2824,20 @@ function read(directory: string, path: string): Promise<string> {
 async function readPackage(directory: string): Promise<PackageContents> {
   return JSON.parse(await read(directory, "package.json")) as PackageContents;
 }
+
+it.each([
+  [highSelection, lowSelection],
+  [lowSelection, highSelection],
+])("keeps the stronger release policy across a $preset merge %#", async (initial, selection) => {
+  const targetDirectory = join(await createTemporaryDirectory(), "policy");
+  await generateProject({ targetDirectory, selection: initial });
+  await mergeProject({ targetDirectory, selection });
+  const read = async (file: string) =>
+    JSON.parse(await readFile(join(targetDirectory, ".agent-stack", file), "utf8"));
+  expect(await read("manifest.json")).toMatchObject({
+    initialPreset: initial.preset,
+    presets: ["high"],
+    selection: { presets: ["high"] },
+  });
+  expect(await read("shipping-gates.json")).toEqual({ gates: shippingGates(highSelection) });
+});

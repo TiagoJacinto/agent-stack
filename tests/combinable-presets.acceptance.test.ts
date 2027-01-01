@@ -111,8 +111,8 @@ deadline = time.time() + 8
 while time.time() < deadline and b"Formatting" not in out:
     out += drain(0.2)
 for action in actions:
-    if action == "enter":
-        os.write(fd, b"\\r")
+    keys = {"enter": b"\\r", "down": b"\\x1b[B", "right": b"\\x1b[C", "space": b" "}
+    os.write(fd, keys[action])
     out += drain(0.4)
 os.write(fd, b"\\x03")
 out += drain(0.4)
@@ -335,6 +335,58 @@ describeFeature(feature, ({ Scenario, AfterEachScenario }) => {
         expect(screen).toContain("Control plane");
         expect(screen).toContain("without Health");
         expect(screen).not.toContain("Health,");
+      });
+    },
+  );
+  Scenario(
+    "Keep individual choices while changing Include presets",
+    ({ Given, When, Then, And }) => {
+      Given("an empty workspace for a new project", async () => {
+        workspace = await mkdtemp(join(tmpdir(), "agent-stack-screen-choice-"));
+      });
+      When(
+        "I open Medium and Control plane with ESLint, a danger rating, and Health removed",
+        async () => {
+          screen = await runScreen(
+            workspace,
+            [
+              "--preset",
+              "medium,control-plane",
+              "--without",
+              "control-plane-health",
+              "--features",
+              "eslint",
+              "--danger",
+              "8",
+            ],
+            [],
+          );
+          expect(screen).toContain("Control plane");
+        },
+      );
+      And("I add UI kit on the configurator and open Review", async () => {
+        screen = await runScreen(
+          workspace,
+          [
+            "--preset",
+            "medium,control-plane",
+            "--without",
+            "control-plane-health",
+            "--features",
+            "eslint",
+            "--danger",
+            "8",
+          ],
+          ["down", "right", "right", "space", "enter"],
+        );
+      });
+      Then("Review keeps ESLint, the rating suggestions, and Control plane without Health", () => {
+        expect(screen).toContain("Review");
+        expect(screen).toContain("UI kit");
+        expect(screen).toContain("without Health");
+        expect(screen).toContain("ESLint");
+        expect(screen).toContain("Typed errors");
+        expect(screen).toContain("Mutation testing");
       });
     },
   );

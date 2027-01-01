@@ -111,7 +111,7 @@ Feature: Create an agent stack project
     And unselected optional features are absent
     And the generated project records requested and resolved features without a preset
     And child features are offered only after their parent is selected
-    And the command does not ask for confirmation
+    And the screen offers review before creating and the flags need no confirmation
     And installing dependencies and running the custom project checks succeeds
 
   Scenario: Choose Bun with command-line flags

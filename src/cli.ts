@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 
 import { createInterface } from "node:readline/promises";
-import { execFile, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { stdin, stdout } from "node:process";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import { ensureTargetDirectoryIsEmpty, generateProject, mergeProject } from "./generator.js";
 import {
@@ -41,7 +40,6 @@ import {
 
 const require = createRequire(import.meta.url);
 const packageVersion = readPackageVersion(require("../package.json"));
-const executeFile = promisify(execFile);
 
 function readPackageVersion(loaded: unknown): string {
   if (
@@ -164,7 +162,7 @@ async function main(): Promise<void> {
     } else {
       await ensureInteractiveRuntime();
       const { runConfigurator } = await loadConfigurator();
-      let interactiveDone = false;
+      let summary = "";
       const configured = await runConfigurator({
         command: options.command,
         name: projectName,
@@ -174,7 +172,7 @@ async function main(): Promise<void> {
         packageManager: options.packageManager,
         ratings: options.ratings,
         without: options.without,
-        runWork: async (configuredResult, progress) => {
+        runWork: async (configuredResult, progress, signal) => {
           ratings = configuredResult.ratings;
           declined = new Set(configuredResult.declined);
           selection = configuredResult.selection;
@@ -219,15 +217,7 @@ async function main(): Promise<void> {
             });
             throw new Error(missingPnpmMessage(result.directory));
           }
-          progress({ install: "running" });
-          try {
-            await installAndCheck(result.directory, packageManager, progress);
-          } catch (error) {
-            const detail = error instanceof Error ? error.message : String(error);
-            progress({ install: "failed", check: "skipped", detail });
-            throw error;
-          }
-          progress({ install: "done", check: "done" });
+          await installAndCheck(result.directory, packageManager, progress, signal);
           const origin =
             selection.mode === "preset"
               ? `the ${(selection.presets ?? [selection.preset]).filter(Boolean).join(", ")} preset`
@@ -240,19 +230,27 @@ async function main(): Promise<void> {
             ratings,
             declined,
           });
-          stdout.write(
+          const report =
+            rating === undefined
+              ? ""
+              : "Suggestions from project ratings:\n" +
+                ratingReport(rating, result.rating ?? rating, selection.features, declined).join(
+                  "\n",
+                ) +
+                "\n";
+          summary =
+            report +
             `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} using ${packageManager} (${result.files.length} files).\n` +
-              result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("") +
-              `Recreate: ${recreate}\n`,
-          );
-          interactiveDone = true;
+            result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("") +
+            `Recreate: ${recreate}\n`;
         },
       });
       ratings = configured.ratings;
       declined = new Set(configured.declined);
       selection = configured.selection;
       packageManagerExplicit = configured.packageManagerExplicit;
-      if (interactiveDone) return;
+      stdout.write(summary);
+      return;
     }
     refuseRequiredRemovals(selection);
     const rating = ratingRecord(ratings, selection.features, declined);
@@ -315,20 +313,77 @@ async function main(): Promise<void> {
 async function installAndCheck(
   directory: string,
   packageManager: PackageManager,
-  progress?: (update: { install?: "running" | "done"; check?: "running" | "done" }) => void,
+  progress?: (update: import("./configurator.js").ProgressUpdate) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
+  let installed = false;
+  const run = async (args: string[]) => {
+    signal?.throwIfAborted();
+    await new Promise<void>((resolveRun, rejectRun) => {
+      const processGroup = signal !== undefined && process.platform !== "win32";
+      const child = spawn(packageManager, args, {
+        cwd: directory,
+        detached: processGroup,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      let timedOut = false;
+      const append = (chunk: Buffer) => {
+        output = (output + chunk.toString()).slice(-1_000_000);
+      };
+      child.stdout.on("data", append);
+      child.stderr.on("data", append);
+      const sendSignal = (signalName: NodeJS.Signals) => {
+        try {
+          if (processGroup && child.pid !== undefined) process.kill(-child.pid, signalName);
+          else child.kill(signalName);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      };
+      const stop = () => {
+        sendSignal("SIGTERM");
+        setTimeout(() => sendSignal("SIGKILL"), 1_000).unref();
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, 120_000);
+      signal?.addEventListener("abort", stop, { once: true });
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+      };
+      child.once("error", (error) => {
+        cleanup();
+        rejectRun(error);
+      });
+      child.once("close", (code, terminated) => {
+        cleanup();
+        if (code === 0 && !timedOut && !signal?.aborted) resolveRun();
+        else
+          rejectRun(
+            new Error(
+              `${packageManager} ${args.join(" ")} ${timedOut ? "timed out" : signal?.aborted ? "was cancelled" : `exited ${code ?? terminated}`}\n${output.trim()}`,
+            ),
+          );
+      });
+    });
+  };
   try {
     progress?.({ install: "running" });
-    if (packageManager === "bun") {
-      await executeFile("bun", ["install"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
-      progress?.({ install: "done", check: "running" });
-      await executeFile("bun", ["check"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
-      progress?.({ check: "done" });
-      return;
-    }
-    await runPnpm("pnpm", directory, process.env, progress);
+    await run(
+      packageManager === "bun"
+        ? ["install"]
+        : ["install", "--no-frozen-lockfile", "--prefer-offline"],
+    );
+    installed = true;
+    progress?.({ install: "done", check: "running" });
+    await run(["check"]);
+    progress?.({ check: "done" });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    progress?.(installed ? { check: "failed" } : { install: "failed", check: "skipped" });
     const output = commandErrorText(error);
     const extra = output !== "" && !detail.includes(output) ? `\n${output}` : "";
     throw new Error(`Generated project verification failed after install/check: ${detail}${extra}`);
@@ -362,29 +417,6 @@ function readCommandStream(error: object, key: "stderr" | "stdout"): string {
   if (typeof value === "string") return value.trim();
   if (value instanceof Uint8Array) return new TextDecoder().decode(value).trim();
   return "";
-}
-
-async function runPnpm(
-  pnpm: string,
-  directory: string,
-  env: NodeJS.ProcessEnv,
-  progress?: (update: { install?: "running" | "done"; check?: "running" | "done" }) => void,
-): Promise<void> {
-  // Merge has just edited package.json. A frozen lockfile, the CI default, cannot match yet.
-  await executeFile(pnpm, ["install", "--no-frozen-lockfile", "--prefer-offline"], {
-    cwd: directory,
-    timeout: 120_000,
-    encoding: "utf8",
-    env,
-  });
-  progress?.({ install: "done", check: "running" });
-  await executeFile(pnpm, ["check"], {
-    cwd: directory,
-    timeout: 120_000,
-    encoding: "utf8",
-    env,
-  });
-  progress?.({ check: "done" });
 }
 
 function executableOnPath(name: string): boolean {

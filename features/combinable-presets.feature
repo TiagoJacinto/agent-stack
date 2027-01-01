@@ -41,3 +41,9 @@ Feature: Combinable strictness and Include presets
     When I open the interactive configurator with "--preset medium,control-plane --without control-plane-health --danger 8"
     Then the screen shows Medium and Control plane
     And Enter opens a review that keeps Control plane without Health
+
+  Scenario: Keep individual choices while changing Include presets
+    Given an empty workspace for a new project
+    When I open Medium and Control plane with ESLint, a danger rating, and Health removed
+    And I add UI kit on the configurator and open Review
+    Then Review keeps ESLint, the rating suggestions, and Control plane without Health

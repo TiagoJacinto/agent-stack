@@ -12,12 +12,12 @@ describe("configurator model", () => {
   it("locks dependency rows and names why they stay selected", () => {
     const requested = toggleRequested([], "gitleaks");
     expect(requested).toEqual(["gitleaks"]);
-    expect(lockReason("github-actions", requested)).toBe("gitleaks");
+    expect(lockReason("github-actions", requested)).toBe("Secret scanning");
     const tree = catalogTree(requested, "pnpm");
     const github = tree.find((node) => node.value === "github-actions");
     expect(github?.locked).toBe(true);
     expect(github?.checked).toBe(true);
-    expect(github?.reason).toBe("gitleaks");
+    expect(github?.reason).toBe("Secret scanning");
   });
 
   it("hides child features until their parent is selected", () => {

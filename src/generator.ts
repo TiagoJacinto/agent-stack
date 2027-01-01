@@ -7,6 +7,8 @@ import {
   type FeatureId,
   type OptionalFeatureId,
   isPresetName,
+  isStrictnessLevel,
+  strictnessLevels,
   type FeatureSelection,
   type PackageManager,
   type Preset,
@@ -151,12 +153,14 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     const node = featureCatalog.find(({ id }) => id === feature);
     return !node?.dependencies.some((dependency) => removed.includes(dependency));
   });
-  const keptPresets = [
-    ...new Set([
-      ...(installed?.manifest.presets ?? installed?.manifest.selection.presets ?? []),
-      ...(selection.presets ?? []),
-    ]),
-  ].filter((name): name is Preset => isPresetName(name));
+  const previousPresets =
+    installed?.manifest.presets ?? installed?.manifest.selection.presets ?? [];
+  const combined = [...new Set([...previousPresets, ...(selection.presets ?? [])])].filter(
+    (name): name is Preset => isPresetName(name),
+  );
+  // Merge adds capabilities. A weaker incoming preset cannot lower the release floor.
+  const level = strictnessLevels.findLast((name) => combined.includes(name));
+  const keptPresets = combined.filter((name) => !isStrictnessLevel(name) || name === level);
   const keptOmitted = [
     ...new Set([...(installed?.manifest.selection.omitted ?? []), ...selection.omitted]),
   ].filter(
@@ -165,8 +169,8 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       !keptFeatures.some((feature) => feature === id),
   );
   const whole: FeatureSelection = {
-    ...recorded,
-    ...(keptPresets.length === 0 ? {} : { presets: keptPresets }),
+    ...(level === undefined ? recorded : { ...recorded, mode: "preset" as const, preset: level }),
+    presets: keptPresets,
     features: keptFeatures,
     omitted: keptOmitted,
   };
@@ -212,7 +216,10 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       removedFeatures(present, earlier).includes(feature),
   );
   const stableFiles =
-    hasNewFeature || selection.rating !== undefined || installed?.schemaVersion !== 2
+    hasNewFeature ||
+    keptPresets.some((name) => !previousPresets.includes(name)) ||
+    selection.rating !== undefined ||
+    installed?.schemaVersion !== 2
       ? mergeFiles
       : Object.fromEntries(
           Object.entries(mergeFiles).filter(

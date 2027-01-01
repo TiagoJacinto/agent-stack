@@ -3,9 +3,14 @@ import { createCliRenderer } from "@opentui/core";
 import { createRoot, useKeyboard, usePaste, useTerminalDimensions } from "@opentui/react";
 import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
+  capabilityGraph,
+  resolveCapabilities,
+  selectionWarnings,
+  omitFeatures,
+  resolveFeatures,
   combinedPresetSelection,
   combinedRequested,
   createFeatureSelection,
@@ -35,13 +40,13 @@ import { RadioGroup } from "./opentui/radio-group.js";
 import { ScrollView } from "./opentui/scroll-view.js";
 import { StatusMessage } from "./opentui/status-message.js";
 import { TextInput } from "./opentui/text-input.js";
-import { TreeSelect } from "./opentui/tree-select.js";
+import { flattenTree, TreeSelect } from "./opentui/tree-select.js";
 import {
   inspectMergePackageManager,
   mergePackageManagerLabel,
   type MergePackageManagerInspection,
 } from "./generator.js";
-import type { SuggestionId } from "./ratings.js";
+import { suggestions, isInstruction, type SuggestionId } from "./ratings.js";
 
 export interface ConfiguratorOptions {
   readonly command: "create" | "merge";
@@ -55,6 +60,7 @@ export interface ConfiguratorOptions {
   readonly runWork?: (
     result: ConfiguratorResult,
     progress: (update: ProgressUpdate) => void,
+    signal: AbortSignal,
   ) => Promise<void>;
 }
 
@@ -200,24 +206,13 @@ function ConfiguratorApp({
   );
   const [includeCursor, setIncludeCursor] = useState(0);
   const [ratingCursor, setRatingCursor] = useState(0);
-  const [removed, setRemoved] = useState<OptionalFeatureId[]>(
-    options.without.filter(
-      (id): id is OptionalFeatureId => typeof id === "string" && !id.includes(" "),
-    ),
+  const [excluded, setExcluded] = useState<OptionalFeatureId[]>(
+    options.without.filter((id): id is OptionalFeatureId => !isInstruction(id)),
   );
-  const [selected, setSelected] = useState<OptionalFeatureId[]>(() => [
-    ...combinedRequested(
-      initialPresets,
-      options.features,
-      options.without.filter(
-        (id): id is OptionalFeatureId => typeof id === "string" && !id.includes(" "),
-      ),
-    ),
-  ]);
+  const [individual, setIndividual] = useState(options.features);
   const [ratings, setRatings] = useState<Ratings>({ ...options.ratings });
   const [declined, setDeclined] = useState<SuggestionId[]>([...options.without]);
-  const [cursorId, setCursorId] = useState<OptionalFeatureId | undefined>();
-  const [cursorIndex, setCursorIndex] = useState(0);
+  const [position, setCursorIndex] = useState(0);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | undefined>();
   const [changed, setChanged] = useState(false);
@@ -227,6 +222,16 @@ function ConfiguratorApp({
     install: "pending",
     check: "pending",
   });
+  const [controller] = useState(() => new AbortController());
+  const [reviewOffset, setReviewOffset] = useState(0);
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (page !== "progress") return;
+    const start = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [page]);
+  const elapsed = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
   const [failure, setFailure] = useState<string | undefined>();
   const [mergeInspection, setMergeInspection] = useState<MergePackageManagerInspection | undefined>(
     undefined,
@@ -261,45 +266,82 @@ function ConfiguratorApp({
   }, [name, options.command, packageManagerChanged]);
 
   const chosenPresets = [...(strictness === undefined ? [] : [strictness]), ...includes];
-  const origins = useMemo(() => {
-    const labels: Record<string, string> = {};
-    for (const preset of chosenPresets) {
-      for (const feature of presetFeatures(preset)) {
-        labels[feature] = preset[0]?.toUpperCase() + preset.slice(1).replace("-", " ");
-        if (preset === "control-plane") labels[feature] = "Control plane";
-        if (preset === "web-app") labels[feature] = "Web app";
-        if (preset === "ui-kit") labels[feature] = "UI kit";
-        if (preset === "browser-tests") labels[feature] = "Browser tests";
-        if (isStrictnessLevel(preset)) {
-          labels[feature] = preset[0]?.toUpperCase() + preset.slice(1);
-        }
-      }
-    }
-    for (const feature of removed) labels[feature] = "removed";
-    return labels;
-  }, [chosenPresets, removed]);
-
-  const tree = useMemo(
-    () => catalogTree(selected, packageManager, ratings, declined, packageManagerLabel, origins),
-    [selected, packageManager, ratings, declined, packageManagerLabel, origins],
+  const selected = combinedRequested(chosenPresets, individual, excluded);
+  const rated = suggestedFeatures(ratings, declined);
+  const requested = [...new Set([...selected, ...rated])];
+  const base = chosenPresets.length
+    ? combinedPresetSelection(chosenPresets, packageManager, requested, excluded)
+    : createFeatureSelection(requested, packageManager);
+  const defaultLint =
+    requested.includes("ultracite") &&
+    !requested.includes("oxlint") &&
+    !requested.includes("eslint");
+  const features = defaultLint
+    ? resolveFeatures([...requested, "oxlint"], packageManager)
+    : base.features;
+  const removed = excluded.filter(
+    (id) => !features.includes(id) && combinedRequested(chosenPresets).includes(id),
   );
-  const selection = resolveScreenSelection({
-    presets: chosenPresets,
-    selected,
-    removed,
+  const selection = { ...base, features, omitted: removed };
+  const warnings = selectionWarnings(selection);
+  const dependencies = resolveCapabilities(capabilityGraph, requested).dependencies;
+  const neededBy = (id: OptionalFeatureId) => [
+    ...(dependencies[id]?.requiredBy ?? []).map(featureLabel),
+    ...(id === "oxlint" && defaultLint ? ["Ultracite"] : []),
+  ];
+  const originOf = (id: OptionalFeatureId) => {
+    if (removed.includes(id)) return "removed";
+    if (!features.includes(id)) return "";
+    const preset = chosenPresets.find((p) => presetFeatures(p).includes(id));
+    if (id === "vite-react" && preset === "control-plane" && !includes.includes("web-app"))
+      return "needed";
+    if (preset)
+      return isStrictnessLevel(preset) ? strictnessCopy[preset].title : includeLabels[preset];
+    if (individual.includes(id)) return "you";
+    if (rated.includes(id)) return "rating";
+    return "needed";
+  };
+  const origins = Object.fromEntries(featureCatalog.map(({ id }) => [id, originOf(id)]));
+  const baseTree = catalogTree(
+    defaultLint ? [...requested, "oxlint"] : requested,
     packageManager,
-    ratings,
-    without: declined,
-  });
+    {},
+    [],
+    packageManagerLabel,
+    origins,
+  );
+  const lockDependencies = (nodes: typeof baseTree): typeof baseTree =>
+    nodes.map((node) => {
+      const reasons = node.featureId === undefined ? [] : neededBy(node.featureId);
+      return {
+        ...node,
+        ...(reasons.length ? { locked: true, disabled: true, reason: reasons.join(", ") } : {}),
+        children: lockDependencies(node.children ?? []),
+      };
+    });
+  const tree = lockDependencies(baseTree);
   const folderError = folderProblem(name.trim() || "my-project", options.command);
-  const treeHeight = Math.max(4, height - 10);
+  const notice = error ?? folderError;
+  const treeHeight = Math.max(
+    4,
+    height -
+      10 -
+      (notice
+        ?.split("\n")
+        .reduce((lines, line) => lines + Math.max(1, Math.ceil(line.length / width)), 0) ?? 0),
+  );
   const detailsWidth = Math.max(22, Math.floor(width * 0.34));
   const chosenCount = selection.features.filter((feature) =>
     tree.some(function contains(node): boolean {
       return node.value === feature || (node.children ?? []).some(contains);
     }),
   ).length;
-  const visibleRows = flattenVisible(tree, expanded);
+  const visibleRows = flattenTree(tree, 0, expanded, "", true);
+  const cursorIndex = Math.min(position, visibleRows.length - 1);
+  const cursorId = visibleRows[cursorIndex]?.node.value as OptionalFeatureId | undefined;
+  useEffect(() => {
+    setCursorIndex(cursorIndex);
+  }, [cursorIndex]);
   const hiddenAbove = Math.max(0, cursorIndex - treeHeight + 1);
   const hiddenBelow = Math.max(0, visibleRows.length - hiddenAbove - treeHeight);
   const scrollTop = Math.max(0, cursorIndex - treeHeight + 1);
@@ -312,21 +354,20 @@ function ConfiguratorApp({
     includeCursor,
     ratings,
     ratingCursor,
-    selected,
+    origin: cursorId ? origins[cursorId] : undefined,
+    reason: cursorId ? neededBy(cursorId).join(", ") : "",
     removed,
     selection,
   });
 
   const markChanged = (): void => {
+    setError(undefined);
     setChanged(true);
     setEscapeArmed(false);
   };
 
   const applyStrictness = (next: StrictnessLevel | undefined): void => {
     setStrictness(next);
-    const presets = [...(next === undefined ? [] : [next]), ...includes];
-    setSelected([...combinedRequested(presets, options.features)]);
-    setRemoved([]);
     markChanged();
   };
 
@@ -335,17 +376,19 @@ function ConfiguratorApp({
       ? includes.filter((item) => item !== preset)
       : [...includes, preset];
     setIncludes(next);
-    const presets = [...(strictness === undefined ? [] : [strictness]), ...next];
-    setSelected([...combinedRequested(presets, options.features)]);
-    setRemoved([]);
     markChanged();
   };
 
   const result = (): ConfiguratorResult => ({
     targetDirectory: name.trim(),
-    selection,
+    selection: warnings.length
+      ? omitFeatures(
+          selection,
+          warnings.flatMap((w) => w.omitted),
+        )
+      : selection,
     ratings,
-    declined,
+    declined: [...new Set([...declined, ...removed])],
     packageManagerExplicit: options.packageManager !== undefined || packageManagerChanged,
   });
 
@@ -356,8 +399,10 @@ function ConfiguratorApp({
     }
     setPage("progress");
     try {
-      await options.runWork(result(), (update) =>
-        setProgress((current) => ({ ...current, ...update })),
+      await options.runWork(
+        result(),
+        (update) => setProgress((current) => ({ ...current, ...update })),
+        controller.signal,
       );
       onFinish(result());
     } catch (workError) {
@@ -366,17 +411,64 @@ function ConfiguratorApp({
         onCancel(error);
         return;
       }
+      setProgress((current) =>
+        current.files === "done" ? current : { ...current, files: "failed", check: "skipped" },
+      );
       setFailure(error.message);
       setPage("failure");
     }
   };
 
+  const review = result().selection;
+  const groups = [...new Set(Object.values(origins))].flatMap((origin) => {
+    const names = featureCatalog
+      .filter(({ id }) => review.features.includes(id) && origins[id] === origin)
+      .map(({ id, label }) =>
+        origin === "needed" ? label + " for " + neededBy(id).join(", ") : label,
+      );
+    const heading =
+      origin === "needed"
+        ? "Added as needed"
+        : origin === "you"
+          ? "You chose"
+          : origin === "rating"
+            ? "From ratings"
+            : "From " + origin;
+    return names.length ? [[heading, names.join(", ")] as const] : [];
+  });
+  const advice = suggestions(ratings)
+    .filter(({ id }) => isInstruction(id) && !declined.includes(id))
+    .map(({ id }) => id);
+  const reviewRows = [
+    ["Folder", resolve(name) + (options.command === "create" ? " (new)" : "")],
+    ["Package manager:", packageManagerLabel],
+    ["Strictness", strictnessCopy[strictness ?? "none"].title],
+    [
+      "Include",
+      (includes.map((p) => includeLabels[p]).join(", ") || "none") +
+        (removed.length ? ", without " + removed.map(featureLabel).join(", ") : ""),
+    ],
+    ["", ""],
+    ...groups,
+    ...(advice.length ? [["Rating advice", advice.join(", ")]] : []),
+  ].flatMap(([heading = "", value = ""]) => wrapReview(heading, value, width - 4));
+  const reviewHeight = Math.max(1, height - 8 - warnings.length * 2);
+  const lastOffset = Math.max(0, reviewRows.length - reviewHeight);
+  const offset = Math.min(reviewOffset, lastOffset);
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
+      controller.abort();
       onCancel(new Error("Generation cancelled."));
       return;
     }
-    if (page === "failure") return;
+    if (page === "failure") {
+      if (key.name === "escape" || key.name === "return") onCancel(new Error(failure));
+      return;
+    }
+    if (key.name !== "escape" && escapeArmed) {
+      setEscapeArmed(false);
+      setError(undefined);
+    }
     if (page === "progress") return;
     if (key.name === "escape") {
       if (page === "review") {
@@ -394,6 +486,8 @@ function ConfiguratorApp({
     }
     if (page === "review") {
       if (key.name === "return") void startWork();
+      if (key.name === "down") setReviewOffset(Math.min(offset + 1, lastOffset));
+      if (key.name === "up") setReviewOffset(Math.max(0, offset - 1));
       return;
     }
     if (key.name === "tab") {
@@ -405,6 +499,11 @@ function ConfiguratorApp({
       return;
     }
     if (key.name === "return") {
+      if (options.command === "create" && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name.trim())) {
+        setError("Invalid project name. Use lowercase letters, numbers, and hyphens.");
+        setFocus("name");
+        return;
+      }
       if (folderError !== undefined) {
         setError(folderError);
         return;
@@ -413,11 +512,13 @@ function ConfiguratorApp({
         setError("Choose pnpm or bun");
         return;
       }
+      setReviewOffset(0);
       setPage("review");
       setError(undefined);
       return;
     }
     if (key.name === "down" || key.name === "up") {
+      if (focus === "tree" && key.name === "up" && cursorIndex === 0) setFocus("ratings");
       if (focus !== "tree") {
         const index = focusOrder.indexOf(focus);
         const delta = key.name === "down" ? 1 : -1;
@@ -484,7 +585,14 @@ function ConfiguratorApp({
       <box flexDirection="column" width={width} height={height} padding={1}>
         <text>
           <b>
-            {page === "failure" ? `${name} was created, but installing failed` : `Creating ${name}`}
+            {page === "failure"
+              ? progress.files !== "done"
+                ? "Could not create " + name
+                : name +
+                  " was created, but " +
+                  (progress.check === "failed" ? "checking" : "installing") +
+                  " failed"
+              : (options.command === "create" ? "Creating " : "Merging ") + name}
           </b>
         </text>
         <text> </text>
@@ -499,7 +607,8 @@ function ConfiguratorApp({
                   : "pending"
           }
         >
-          Files created{progress.files === "done" ? ` in ${resolve(name)}` : ""}
+          {progress.files === "done" ? "Files created" : "Creating files"}
+          {progress.files === "done" ? ` in ${resolve(name)}` : ""}
         </StatusMessage>
         <StatusMessage
           variant={
@@ -513,9 +622,7 @@ function ConfiguratorApp({
           }
         >
           Installing with {packageManager}
-          {progress.install === "running" && progress.elapsed !== undefined
-            ? `   ${progress.elapsed}`
-            : ""}
+          {progress.install === "running" ? "   " + elapsed : ""}
         </StatusMessage>
         {progress.detail !== undefined && <text> {progress.detail}</text>}
         <StatusMessage
@@ -529,76 +636,56 @@ function ConfiguratorApp({
                   : "pending"
           }
         >
-          Running checks{progress.check === "skipped" ? " (not run)" : ""}
+          Running checks
+          {progress.check === "skipped"
+            ? " (not run)"
+            : progress.check === "running"
+              ? "   " + elapsed
+              : ""}
         </StatusMessage>
-        {failure !== undefined && <text>{failure}</text>}
+        {failure !== undefined && (
+          <>
+            <text>{failure.slice(0, width * 4)}</text>
+            {progress.files === "done" && (
+              <text>
+                {"To finish:\n  cd " +
+                  resolve(name) +
+                  "\n  " +
+                  (progress.install === "failed" ? packageManager + " install\n  " : "") +
+                  packageManager +
+                  " check"}
+              </text>
+            )}
+            <text>enter or esc exit · ctrl+c quit</text>
+          </>
+        )}
         {page === "progress" && <text>ctrl+c stop (keeps the files)</text>}
       </box>
     );
   }
 
   if (page === "review") {
-    const fromPreset = chosenPresets.flatMap((preset) =>
-      presetFeatures(preset)
-        .filter((feature) => selection.features.includes(feature) && !removed.includes(feature))
-        .map((feature) => (featureBlurbs[feature] === undefined ? feature : feature)),
-    );
     return (
       <box flexDirection="column" width={width} height={height} padding={1}>
         <text>
           <b>{options.command === "merge" ? "Review and merge" : "Review"}</b>
         </text>
         <text> </text>
-        <text>
-          {" "}
-          Folder {resolve(name)}
-          {options.command === "create" ? " (new)" : ""}
-        </text>
-        <text> Package manager: {packageManagerLabel}</text>
-        <text>
-          {" "}
-          Strictness{" "}
-          {strictness === undefined ? "None" : strictness[0]?.toUpperCase() + strictness.slice(1)}
-        </text>
-        <text>
-          Include{" "}
-          {includes.length === 0
-            ? "none"
-            : includes.map((preset) => includeLabels[preset]).join(", ")}
-          {removed.length > 0
-            ? `, without ${removed.map((feature) => featureLabel(feature)).join(", ")}`
-            : ""}
-        </text>
-        <text> </text>
-        {chosenPresets.map((preset) => (
-          <text key={preset}>
-            From{" "}
-            {isStrictnessLevel(preset)
-              ? preset[0]?.toUpperCase() + preset.slice(1)
-              : includeLabels[preset]}{" "}
-            {presetFeatures(preset)
-              .filter((feature) => !removed.includes(feature))
-              .map((feature) => featureLabel(feature))
-              .join(", ")}
-          </text>
+        {reviewRows.slice(offset, offset + reviewHeight).map((line, i) => (
+          <text key={i}>{line || " "}</text>
         ))}
         <text>
-          Added as needed{" "}
-          {selection.features
-            .filter(
-              (feature) =>
-                feature !== "typescript-node-pnpm" &&
-                feature !== "typescript-node-bun" &&
-                feature !== "obvious-scripts" &&
-                !selection.requested.includes(feature as OptionalFeatureId),
-            )
-            .map((feature) => featureLabel(feature))
-            .join(", ") || "none"}
+          {lastOffset > 0
+            ? (offset > 0 ? "↑ more  " : "") + (offset < lastOffset ? "↓ more" : "")
+            : " "}
         </text>
-        <text> </text>
-        <text>Next: create the files, install with {packageManager}, run the checks.</text>
-        <text>enter create esc back (keeps your choices) ctrl+c quit</text>
-        {fromPreset.length === 0 ? null : null}
+        {warnings.map((w) => (
+          <text key={w.id}>{w.message} Enter continues without it.</text>
+        ))}
+        <text>
+          Next: {options.command} the files, install with {packageManager}, run the checks.
+        </text>
+        <text>enter {options.command} esc back (keeps your choices) ctrl+c quit</text>
       </box>
     );
   }
@@ -609,7 +696,7 @@ function ConfiguratorApp({
         <b> {options.command === "create" ? "New project" : "Merge agent stack"}</b>
       </text>
       <box flexDirection="row">
-        <text> Name </text>
+        <text>{focus === "name" ? "›" : " "} Name </text>
         <TextInput
           value={name}
           focused={focus === "name"}
@@ -621,7 +708,10 @@ function ConfiguratorApp({
         />
       </box>
       <box flexDirection="row">
-        <text> Manager {autoMergePackageManager ? packageManagerLabel : ""}</text>
+        <text>
+          {focus === "manager" ? "›" : " "} Manager{" "}
+          {autoMergePackageManager ? packageManagerLabel : ""}
+        </text>
         <RadioGroup
           options={[
             { value: "pnpm", label: "pnpm" },
@@ -672,15 +762,14 @@ function ConfiguratorApp({
           </text>
         ))}
       </box>
-      {folderError !== undefined && <text>{folderError}</text>}
-      {error !== undefined && <text>{error}</text>}
+      {notice !== undefined && <text>{notice}</text>}
       <box flexDirection="row" flexGrow={1}>
         <box
           flexDirection="column"
           flexGrow={1}
           border
           borderStyle="single"
-          title={`Features (${chosenCount} of ${visibleRows.length} chosen)`}
+          title={`Features (${chosenCount} of ${featureCatalog.length} chosen)`}
         >
           <ScrollView
             height={treeHeight}
@@ -701,23 +790,24 @@ function ConfiguratorApp({
               onCursorIndex={setCursorIndex}
               onToggle={(value) => {
                 if (typeof value !== "string") return;
-                const next = toggleConfiguratorChoice({
-                  selected,
-                  declined,
-                  ratings,
-                  id: value as OptionalFeatureId,
-                });
-                setSelected(next.selected);
-                setDeclined(next.declined);
-                if (selected.includes(value as OptionalFeatureId)) {
-                  setRemoved((current) => [...new Set([...current, value as OptionalFeatureId])]);
-                } else {
-                  setRemoved((current) => current.filter((feature) => feature !== value));
+                const id = value as OptionalFeatureId;
+                const reasons = neededBy(id);
+                if (reasons.length) {
+                  setError(featureLabel(id) + " is needed by " + reasons.join(", ") + ".");
+                  return;
                 }
+                const next = toggleConfiguratorChoice({ selected, declined, ratings, id });
+                const adding = !features.includes(id);
+                setIndividual(
+                  next.selected.filter(
+                    (item) => individual.includes(item) || (adding && item === id),
+                  ),
+                );
+                setDeclined(next.declined.filter((item) => item !== id || !adding));
+                setExcluded((current) =>
+                  adding ? current.filter((item) => item !== id) : [...new Set([...current, id])],
+                );
                 markChanged();
-              }}
-              onCursor={(value) => {
-                if (typeof value === "string") setCursorId(value as OptionalFeatureId);
               }}
             />
           </ScrollView>
@@ -727,7 +817,7 @@ function ConfiguratorApp({
           width={detailsWidth}
           border
           borderStyle="single"
-          title="Details"
+          title={details.title === "None" ? "Details · None" : details.title}
         >
           {details.lines.map((line) => (
             <text key={line}>{line}</text>
@@ -743,43 +833,6 @@ function ConfiguratorApp({
   );
 }
 
-function flattenVisible(
-  nodes: ReturnType<typeof catalogTree>,
-  expanded: Set<string>,
-  pathPrefix = "",
-): unknown[] {
-  const rows: unknown[] = [];
-  nodes.forEach((node, index) => {
-    const path = `${pathPrefix}/${index}`;
-    rows.push(node);
-    const children = node.children ?? [];
-    const isExpanded = expanded.has(path) || !expanded.has(`${path}:collapsed`);
-    if (children.length > 0 && isExpanded) {
-      rows.push(...flattenVisible(children, expanded, path));
-    }
-  });
-  return rows;
-}
-
-function resolveScreenSelection(options: {
-  readonly presets: readonly (StrictnessLevel | IncludePreset)[];
-  readonly selected: readonly OptionalFeatureId[];
-  readonly removed: readonly OptionalFeatureId[];
-  readonly packageManager: PackageManager;
-  readonly ratings: Ratings;
-  readonly without: readonly SuggestionId[];
-}): FeatureSelection {
-  const extra = [
-    ...options.selected,
-    ...suggestedFeatures(options.ratings, options.without),
-  ].filter((feature) => !options.removed.includes(feature));
-  if (options.presets.length > 0) {
-    return combinedPresetSelection(options.presets, options.packageManager, extra, options.removed);
-  }
-  const selection = createFeatureSelection(extra, options.packageManager);
-  return options.removed.length === 0 ? selection : { ...selection, omitted: options.removed };
-}
-
 function detailsFor(options: {
   readonly focus: FocusField;
   readonly cursorId: OptionalFeatureId | undefined;
@@ -788,7 +841,8 @@ function detailsFor(options: {
   readonly includeCursor: number;
   readonly ratings: Ratings;
   readonly ratingCursor: number;
-  readonly selected: readonly OptionalFeatureId[];
+  readonly origin: string | undefined;
+  readonly reason: string;
   readonly removed: readonly OptionalFeatureId[];
   readonly selection: FeatureSelection;
 }): { title: string; lines: readonly string[] } {
@@ -804,6 +858,9 @@ function detailsFor(options: {
     const rating = ratingNames[options.ratingCursor] ?? "danger";
     return { title: rating, lines: [ratingCopy[rating]] };
   }
+  if (options.focus === "manager")
+    return { title: "Manager", lines: ["Choose pnpm or Bun to install packages and run checks."] };
+  if (options.focus === "name") return { title: "Name", lines: ["Choose the project folder."] };
   const id = options.cursorId;
   if (id === undefined)
     return { title: "Details", lines: ["Select a feature to see what it does."] };
@@ -813,11 +870,34 @@ function detailsFor(options: {
     lines: [
       featureBlurbs[id],
       "",
+      ...(options.reason ? ["Needed by " + options.reason + "."] : []),
       removed
         ? "You removed it; press space to add it back."
         : options.selection.features.includes(id)
-          ? "This feature is selected."
+          ? options.origin === "you"
+            ? "You selected it."
+            : options.origin === "rating"
+              ? "Suggested by a rating."
+              : options.origin === "needed"
+                ? "Included automatically."
+                : "Part of the " + options.origin + " preset."
           : "Press space to add it.",
     ],
   };
+}
+
+function wrapReview(heading: string, value: string, width: number): string[] {
+  const indent = 22;
+  const lines = [heading.padEnd(indent)];
+  for (const word of value.split(" ")) {
+    let current = lines.at(-1) ?? "";
+    if (current.length > indent && current.length + word.length + 1 > width) {
+      current = " ".repeat(indent);
+      lines.push(current);
+    }
+    const parts = word.match(new RegExp(".{1," + Math.max(1, width - indent) + "}", "gu")) ?? [""];
+    lines[lines.length - 1] = current + (current.length > indent ? " " : "") + parts[0];
+    lines.push(...parts.slice(1).map((part) => " ".repeat(indent) + part));
+  }
+  return lines;
 }

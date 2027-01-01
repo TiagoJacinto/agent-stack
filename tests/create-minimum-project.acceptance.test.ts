@@ -484,11 +484,21 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
         ]);
       });
 
-      And("the command does not ask for confirmation", async () => {
-        expect(
-          requireState(interactiveOutput, "The feature selection did not run.").stdout,
-        ).not.toContain("Continue without unsupported features?");
-      });
+      And(
+        "the screen offers review before creating and the flags need no confirmation",
+        async () => {
+          expect(
+            await runConfiguratorPty(
+              requireState(workspace, "Missing workspace"),
+              "review-project",
+              ["enter"],
+            ),
+          ).toContain("Review");
+          expect(
+            requireState(interactiveOutput, "The feature selection did not run.").stdout,
+          ).not.toContain("Continue without unsupported features?");
+        },
+      );
 
       And("installing dependencies and running the custom project checks succeeds", async () => {
         const project = requireState(generatedProject, "The project was not generated.");

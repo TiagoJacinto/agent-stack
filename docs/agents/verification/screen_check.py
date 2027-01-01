@@ -4,6 +4,7 @@ Usage: python3 -I screen_check.py <repo-with-dist> <evidence-file>
 Exit 0 only when every check passes. Numbers refer to requirements/cli-ux.md.
 """
 import concurrent.futures
+import json
 import pathlib
 import re
 import shutil
@@ -25,7 +26,7 @@ class Screen:
             prepare(self.cwd)
         self.socket = f"sc-{uuid.uuid4().hex[:8]}"
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "u", "-x", str(cols), "-y", str(rows),
-                  "-c", str(self.cwd), f"bun '{CLI}' {args}; echo EXIT=$?; sleep 120")
+                  "-c", str(self.cwd), f"PATH='{self.cwd}':$PATH bun '{CLI}' {args}; echo EXIT=$?; sleep 120")
         self.wait(lambda text: "Formatting" in text or "EXIT=" in text, 15)
 
     def tmux(self, *args):
@@ -220,6 +221,111 @@ def failure_screen():
         return seen, "progress or failure stays on screen while work happens", text
 
 
+def retained_choices(cols, rows):
+    with Screen(cols, rows, args="create --preset medium,control-plane --without control-plane-health --features eslint") as s:
+        s.keys("Down", "Right", "Right", "Space", "Enter", pause=0.15)
+        text = s.text()
+        s.keys(*["Down"] * 20, pause=0.04)
+        text += s.text()
+        ok = all(x in text for x in ("Medium", "Control plane", "UI kit", "without Health", "ESLint"))
+        return ok, "preset changes preserve user additions and removals", text
+
+
+def required_cannot_be_removed(cols, rows):
+    with Screen(cols, rows, args="create --preset medium") as s:
+        s.keys("Down", "Down", "Down", "Down", "Space", pause=0.15)
+        text = s.text()
+        blocked = "[✓] Linting" in text and "[locked:" in text and "Needed by" in text
+        s.keys("Enter", pause=0.2)
+        text += s.text()
+        return blocked and "without Linting" not in text, "required feature stays selected with a reason", text
+
+
+def origins_in_review(cols, rows):
+    with Screen(cols, rows, args="create --preset medium,control-plane --without control-plane-health --danger 8 --features eslint") as s:
+        s.keys("Enter", pause=0.2)
+        text = s.text()
+        s.keys(*["Down"] * 25, pause=0.035)
+        text += "\n" + s.text()
+        ok = all(x in text for x in ("From Medium", "From Control plane", "You chose", "ESLint", "From ratings", "Typed errors", "Mutation testing", "Added as needed", "Vite + React", "without Health"))
+        return ok, "review identifies presets, user choices, ratings and dependencies", text
+
+
+def fake_manager(failure, delay=0):
+    def prepare(cwd):
+        script = cwd / "pnpm"
+        script.write_text("#!/bin/sh\necho \"$1\" >> ../commands\n" +
+            (f"sleep {delay}\n" if delay else "") +
+            (f'[ "$1" = "{failure}" ] && echo "simulated {failure} failure" >&2 && exit 1\n' if failure else "") + "exit 0\n")
+        script.chmod(0o755)
+    return prepare
+
+
+def failure_stage(cols, rows, stage):
+    with Screen(cols, rows, fake_manager(stage), "create --name app") as s:
+        s.keys("Enter", "Enter", pause=0.25)
+        seen = s.wait(lambda t: "was created, but" in t, 15)
+        text = s.text()
+        if stage == "install":
+            ok = "installing failed" in text and "✗ Installing" in text and "Running checks (not run)" in text
+        else:
+            ok = "checking failed" in text and "✓ Installing" in text and "✗ Running checks" in text
+        s.keys("Escape")
+        return seen and ok and s.wait(lambda t: "EXIT=" in t, 3), f"{stage} failure names its stage and can exit", text
+
+
+def cancel_stops_work(cols, rows):
+    def prepare(cwd):
+        script = cwd / "pnpm"
+        script.write_text('#!/bin/sh\necho "$1" >> ../commands\n(sleep 2; touch ../continued) &\nwait\n')
+        script.chmod(0o755)
+    with Screen(cols, rows, prepare, "create --name app") as s:
+        s.keys("Enter", "Enter", pause=0.25)
+        seen = s.wait(lambda t: "Installing with" in t, 10)
+        s.keys("C-c")
+        exited = s.wait(lambda t: "EXIT=" in t, 3)
+        time.sleep(2.5)
+        commands = s.cwd / "commands"
+        ran = commands.read_text() if commands.exists() else ""
+        return seen and exited and "check" not in ran and not (s.cwd / "continued").exists(), "Ctrl+C stops install and its children before check starts", s.text() + ran
+
+
+def shrinking_list_keeps_cursor(cols, rows):
+    with Screen(cols, rows, args="create --preset control-plane") as s:
+        s.keys("Down", "Down", "Down", *(["Down"] * 50), pause=0.035)
+        s.keys("Tab", "Tab", "Tab", "Tab", "Right", "Space", "Tab", "Tab", pause=0.12)
+        text = s.text()
+        return len(CURSOR.findall(text)) == 1, "cursor remains visible after rows disappear", text
+
+
+def high_rating_help(cols, rows):
+    with Screen(cols, rows) as s:
+        s.keys("Down", "Down", pause=0.15)
+        text = s.text()
+        return "mutation testing" in text and "independent review" in text, "danger help includes high rating suggestions", text
+
+
+def create_from_screen(cols, rows):
+    with Screen(cols, rows, fake_manager(""), "create --danger 8") as s:
+        s.keys("Down", "Down", "Down", pause=0.15)
+        for _ in range(35):
+            if re.search(r"[›>] .*\[.\] ESLint", s.text()):
+                break
+            s.keys("Down", pause=0.04)
+        selected = "ESLint" in s.text() and bool(re.search(r"[›>] .*\[.\] ESLint", s.text()))
+        s.keys("Space", "Tab", "Tab", "Tab", "Right", "Down", "Right", "Space", "Enter", pause=0.15)
+        review = s.text()
+        s.keys("Enter", pause=0.1)
+        finished = s.wait(lambda t: "EXIT=" in t, 15)
+        manifest = s.cwd / "my-project/.agent-stack/manifest.json"
+        data = json.loads(manifest.read_text()) if manifest.exists() else {}
+        text = s.text()
+        ok = selected and finished and "EXIT=0" in text and "Recreate:" in text and "Suggestions from project ratings:" in text
+        ok = ok and "eslint" in data.get("features", []) and "control-plane-template" in data.get("features", [])
+        ok = ok and "minimum" in data.get("presets", []) and "control-plane" in data.get("presets", [])
+        return ok, "screen selections create the reviewed project and print a summary", review + "\n" + text
+
+
 CHECKS = {
     "1 one cursor 80x24": lambda: one_cursor(80, 24),
     "1 one cursor 181x49": lambda: one_cursor(181, 49),
@@ -250,6 +356,17 @@ CHECKS = {
     "20 change keeps preset 80x24": lambda: change_keeps_preset(80, 24),
     "20 change keeps preset 181x49": lambda: change_keeps_preset(181, 49),
     "failure screen": failure_screen,
+    **{f"{name} {cols}x{rows}": (lambda fn=fn, cols=cols, rows=rows: fn(cols, rows))
+       for cols, rows in ((80, 24), (181, 49))
+       for name, fn in (("18-20 choices retained", retained_choices),
+                        ("8 required feature", required_cannot_be_removed),
+                        ("19 review origins", origins_in_review),
+                        ("1 shrinking list cursor", shrinking_list_keeps_cursor),
+                        ("9 high rating help", high_rating_help),
+                        ("13 installation failure", lambda c,r: failure_stage(c,r,"install")),
+                        ("13 check failure", lambda c,r: failure_stage(c,r,"check")),
+                        ("3 cancel installation", cancel_stops_work),
+                        ("18 screen creates choices", create_from_screen))},
 }
 
 

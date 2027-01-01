@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,6 +54,27 @@ describe("control-plane template", () => {
       JSON.parse(await readFile(join(directory, ".agent-stack/manifest.json"), "utf8"))
         .managedFiles["src/control-plane/control-plane-app.tsx"],
     ).toMatchObject({ capability: "control-plane-template" });
+  });
+
+  it("retains overview data and invalid saved values for diagnosis", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-control-plane-"));
+    temporaryDirectories.push(workspace);
+    const directory = join(workspace, "project");
+    await generateProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["control-plane-template", "control-plane-configuration"]),
+    });
+    await writeFile(
+      join(directory, ".agent-stack/control-plane.config.json"),
+      JSON.stringify({ logLevel: "invalid", pollIntervalMs: 42, extra: true }),
+    );
+    const module = join(directory, "src/control-plane/adapters/reference.ts");
+    const script = `import {referenceOverview,readConfiguration} from ${JSON.stringify(module)}; const input={status:"healthy",message:"ready",observedAt:"today",data:{count:2}}; console.log(JSON.stringify({ overview:referenceOverview([input]).data, config:await readConfiguration(${JSON.stringify(directory)})}));`;
+    const { stdout } = await promisify(execFile)("bun", ["-e", script]);
+    expect(JSON.parse(stdout)).toEqual({
+      overview: [{ status: "healthy", message: "ready", observedAt: "today", data: { count: 2 } }],
+      config: { logLevel: "invalid", pollIntervalMs: 42, extra: true },
+    });
   });
 
   it("is byte-idempotent when the same resolved selection is merged again", async () => {

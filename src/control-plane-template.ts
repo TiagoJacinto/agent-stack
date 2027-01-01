@@ -340,9 +340,7 @@ export const referenceOverview = (
   const results = selectedRoutes.map((route) => asStatusResult(route));
   return {
     data: selectedRoutes.map((route) =>
-      isStatusResult(route)
-        ? { message: route.message, status: route.status }
-        : { route, status: "healthy" },
+      isStatusResult(route) ? { ...route } : { route, status: "healthy" },
     ),
     message: "Selected control-plane routes",
     observedAt,
@@ -390,13 +388,11 @@ export const validateConfiguration = (input: JsonValue): ConfigurationValidation
 export const configPath = (root = process.cwd()): string =>
   [root, ".agent-stack/control-plane.config.json"].join("/");
 
-export const readConfiguration = async (root = process.cwd()): Promise<ControlPlaneConfig> => {
+export const readConfiguration = async (root = process.cwd()): Promise<JsonObject> => {
   try {
     const { readFile } = await import("node:fs/promises");
     const parsed = parseJson(await readFile(configPath(root), "utf-8"));
-    const merged = isJsonObject(parsed) ? { ...defaultConfig, ...parsed } : defaultConfig;
-    const validation = validateConfiguration(merged);
-    return validation.value ?? defaultConfig;
+    return isJsonObject(parsed) ? { ...defaultConfig, ...parsed } : defaultConfig;
   } catch {
     return defaultConfig;
   }

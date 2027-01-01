@@ -113,8 +113,8 @@ export function projectFiles(
   if (examples) Object.assign(files, exampleFiles(selection));
   Object.assign(files, controlPlaneTestFiles(projectSelection));
 
-  if (shippingGates(selection).length > 0) {
-    files[".agent-stack/shipping-gates.json"] = shippingGatePolicy(selection);
+  if (shippingGates(whole).length > 0) {
+    files[".agent-stack/shipping-gates.json"] = shippingGatePolicy(whole);
   }
 
   if (has(selection, "oxlint")) {

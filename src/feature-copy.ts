@@ -53,7 +53,7 @@ export const strictnessCopy: Readonly<
     lines: [
       "How tightly agents are checked. Pick one.",
       "",
-      "Minimum adds formatting, linting, unit tests, agent context, GitHub Actions, secret scanning, and dependency auditing.",
+      "Minimum adds formatting, linting, Anti-slop, Ultracite, unit tests, agent context, GitHub Actions, secret scanning, and dependency auditing.",
     ],
   },
   low: {
@@ -127,10 +127,11 @@ export const includeCopy: Readonly<
 
 export const ratingCopy: Readonly<Record<RatingName, string>> = {
   danger:
-    "Danger: how bad a subtle mistake is. From medium it suggests strict types, strict linting, and typed errors.",
+    "Danger: how bad a subtle mistake is. From medium it suggests strict types, strict linting, and typed errors. High adds mutation testing and independent review.",
   complexity:
-    "Complexity: how difficult the work is once its scope is clear. From medium it suggests property-based testing.",
-  vagueness: "Vagueness: how much is still undecided. From medium it suggests example scenarios.",
+    "Complexity: how difficult the work is once its scope is clear. From medium it suggests property-based testing. High adds state-machine testing.",
+  vagueness:
+    "Vagueness: how much is still undecided. From medium it suggests example scenarios. High adds a human checkpoint.",
   exposure:
-    "Exposure: who can send the project input. From medium it suggests secret scanning and dependency auditing.",
+    "Exposure: who can send the project input. From medium it suggests secret scanning and dependency auditing. High adds hostile-input tests.",
 };

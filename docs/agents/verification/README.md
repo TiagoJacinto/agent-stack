@@ -18,3 +18,7 @@ bombadil terminal fuzz \
 ```
 
 The specification preserves Bombadil's default exit and replacement-character properties and adds an invariant that every captured screen has exactly one tree cursor marker. Traces are evidence and should be retained under `evidence/`.
+
+## Baseline and regression coverage
+
+The screen checks were run against `9279d78` at 80x24 and 181x49. The stray-code check passes there because those terminal sequences did not occur in tmux. The 181x49 lock check passes because that version already showed a lock and its dependent. The original failure check also passes there because it accepted a progress screen. Separate install-failure and check-failure checks now require the correct failed stage and an exit, and fail against the baseline. The new checks also exercise preserved choices, complete origin reporting, cursor recovery, rating help, cancellation, and creating from the screen. `screen_check.py` puts a temporary fake package manager first on PATH only for those controlled success and failure cases. It does not install a tool on the machine.
