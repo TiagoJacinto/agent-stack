@@ -18,7 +18,8 @@ import uuid
 
 CLI = pathlib.Path(sys.argv[1]).resolve() / "dist/cli.js"
 EVIDENCE = pathlib.Path(sys.argv[2])
-CURSOR = re.compile(r"^│?\s?[>›] ", re.M)
+CURSOR = re.compile(r"^│?\s*[>›] ", re.M)
+STRAY = re.compile(r"\x1b|(?<!\w)\[\??\d+(?:;\d+)*[A-Za-z]|(?<!\w)\d+(?:;\d+)+[A-Za-z]|(?<!\w)\d+t(?!\w)")
 
 
 class Screen:
@@ -140,10 +141,21 @@ def escape_keeps_changes(cols=80, rows=24):
         return "Esc again" in warning and not s.wait(lambda text: "EXIT=" in text, 1), "Esc warns again after another key", warning + "\n" + s.text()
 
 
-def ctrl_c(cols=80, rows=24):
-    with Screen(cols, rows) as s:
+def ctrl_c(cols=80, rows=24, page="configure"):
+    prepare = fake_manager("install" if page == "failure" else "", 5 if page == "progress" else 0)
+    with Screen(cols, rows, prepare, "create --name app") as s:
+        if page != "configure": s.keys("Enter", pause=0.25)
+        if page in ("progress", "failure"):
+            s.keys("Enter", pause=0.15)
+            if not s.wait(lambda text: "Installing with" in text if page == "progress" else "installing failed" in text, 15):
+                return False, f"{page} screen did not appear", s.text()
         s.keys("C-c")
-        return s.wait(lambda text: "EXIT=" in text, 5), "Ctrl+C exits", s.text()
+        exited = s.wait(lambda text: "EXIT=" in text, 5)
+        state = s.tmux("display-message", "-p", "-t", "u", "alt=#{alternate_on} cur=#{cursor_flag} mouse=#{mouse_any_flag} kp=#{keypad_flag}").strip()
+        tty = s.tmux("display-message", "-p", "-t", "u", "#{pane_tty}").strip()
+        settings = subprocess.run(["stty", "-a", "-F", tty], capture_output=True, text=True).stdout.replace(";", " ").split()
+        restored = state == "alt=0 cur=1 mouse=0 kp=0" and all(flag in settings for flag in ("icanon", "echo", "isig", "icrnl", "opost"))
+        return exited and restored, "Ctrl+C exits and restores terminal modes", s.text() + "\n" + state + "\n" + " ".join(settings)
 
 
 def no_stray_codes(cols, rows):
@@ -158,7 +170,7 @@ def no_stray_codes(cols, rows):
         time.sleep(0.3)
         frames.append(s.text())
         text = "\n".join(frames)
-        return "0;1820t" not in text and "10t" not in text, "no stray codes after keys and resize", text
+        return STRAY.search(text) is None, "no stray codes after keys and resize", text
 
 
 def hidden_rows(cols, rows):
@@ -415,6 +427,87 @@ def vite_origin(cols, rows):
         return "Vite + React for" not in text and "Vite + React" in text, "preset origin has a real dependent", text
 
 
+def stable_navigation(cols, rows):
+    with Screen(cols, rows, args="create --preset medium") as s:
+        failures = []
+        frames = []
+        for count in range(25):
+            s.keys("Down", "Down", "Down", "Up", "Up", "Up", pause=0.025)
+            text = s.text()
+            frames.append(text)
+            if any(name not in text for name in ("Name", "Manager", "Strictness", "Include", "Ratings", "Features")) or len(CURSOR.findall(text)) != 1:
+                failures.append(count + 1)
+            if re.search(r"↓\s+\d+\s+more", text):
+                lines = [line.split("││")[0] for line in text.splitlines() if "││" in line]
+                if any("[ ]" not in line and "[✓]" not in line for line in lines):
+                    failures.append(count + 1)
+        return not failures, f"25 repeated focus changes keep every row and one cursor; failures {failures}", "\n---\n".join(frames)
+
+
+def paste_name_middle(cols, rows):
+    with Screen(cols, rows) as s:
+        s.keys("Up", "Up", "Left", "Left", "Left", pause=0.1)
+        s.tmux("set-buffer", "pasted")
+        s.tmux("paste-buffer", "-p", "-t", "u")
+        time.sleep(0.3)
+        s.keys("Z", pause=0.2)
+        text = s.text()
+        return "my-projpastedZect" in text, "paste and subsequent typing use the name cursor", text
+
+
+def colored_failure(cols, rows):
+    def prepare(cwd):
+        script = cwd / "pnpm"
+        script.write_text("#!/bin/sh\nprintf '\\033[31mred error\\033[0m\\n' >&2\nexit 1\n")
+        script.chmod(0o755)
+    with Screen(cols, rows, prepare, "create --name app") as s:
+        s.keys("Enter", "Enter", pause=0.2)
+        seen = s.wait(lambda text: "installing failed" in text, 15)
+        text = s.text()
+        return seen and "red error" in text and STRAY.search(text) is None, "colored tool output is shown without control sequences", text
+
+
+def wide_lock_reasons():
+    with Screen(181, 49, args="create --preset medium,control-plane") as s:
+        text = s.text()
+        lines = [line for line in text.splitlines() if "[✓] Linting" in line or "[✓] Control-plane template" in line]
+        ok = len(lines) == 2 and all("[locked:" in line and "…" not in line for line in lines)
+        return ok, "wide rows show readable dependency reasons", text
+
+
+def long_title(cols, rows):
+    with Screen(cols, rows, args="create --preset web-app") as s:
+        s.keys("Down", "Down", "Down", pause=0.1)
+        text = navigate_feature(s, "React Compiler (Oxc, experimental)")
+        detail = "\n".join(line.split("││", 1)[1] if "││" in line else line.split("┐┌", 1)[1] for line in text.splitlines() if "││" in line or "┐┌" in line)
+        return "React Compiler" in detail and "Oxc" in detail, "long feature title remains visible in details", text
+
+
+def removed_preset_details(cols, rows):
+    with Screen(cols, rows, args="create --preset control-plane") as s:
+        s.keys("Down", "Down", "Down", pause=0.1)
+        navigate_feature(s, "Health")
+        s.keys("Space", pause=0.2)
+        text = s.text()
+        detail = " ".join(line.split("││", 1)[1].strip(" │") for line in text.splitlines() if "││" in line)
+        return "Control plane" in detail and "preset" in detail and "removed" in detail, "removed feature identifies its preset", text
+
+
+def failure_scroll(cols, rows):
+    def prepare(cwd):
+        script = cwd / "pnpm"
+        script.write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 70 ]; do echo line-$i; i=$((i+1)); done\nexit 1\n")
+        script.chmod(0o755)
+    with Screen(cols, rows, prepare, "create --name app") as s:
+        s.keys("Enter", "Enter", pause=0.2)
+        if not s.wait(lambda text: "installing failed" in text, 15): return False, "failure not shown", s.text()
+        s.keys(*(["Up"] * 90), pause=0.02)
+        top = s.text()
+        s.keys("Down", pause=0.2)
+        below = s.text()
+        return top != below, "scrolling down moves immediately after reaching the top", top + "\n---\n" + below
+
+
 CHECKS = {
     "1 one cursor 80x24": lambda: one_cursor(80, 24),
     "1 one cursor 181x49": lambda: one_cursor(181, 49),
@@ -445,9 +538,13 @@ CHECKS = {
     "20 change keeps preset 80x24": lambda: change_keeps_preset(80, 24),
     "20 change keeps preset 181x49": lambda: change_keeps_preset(181, 49),
     "failure screen": failure_screen,
+    "8 wide lock reasons": wide_lock_reasons,
     **{f"{name} {cols}x{rows}": (lambda fn=fn, cols=cols, rows=rows: fn(cols, rows))
        for cols, rows in ((80, 24), (181, 49))
        for name, fn in (("3 ctrl+c", ctrl_c),
+                        ("3 ctrl+c review", lambda c,r: ctrl_c(c,r,"review")),
+                        ("3 ctrl+c progress", lambda c,r: ctrl_c(c,r,"progress")),
+                        ("3 ctrl+c failure", lambda c,r: ctrl_c(c,r,"failure")),
                         ("11 review keeps place", review_keeps_place),
                         ("12 esc keeps changes", escape_keeps_changes),
                         ("18-20 choices retained", retained_choices),
@@ -463,6 +560,12 @@ CHECKS = {
                         ("18 removed rating Medium", lambda c,r: rating_removal(c,r,"medium",False)),
                         ("18 removed rating Minimum", lambda c,r: rating_removal(c,r,"minimum",True)),
                         ("1 editing name", edit_name_middle),
+                        ("1 repeated navigation", stable_navigation),
+                        ("1 paste in name", paste_name_middle),
+                        ("2 colored failure", colored_failure),
+                        ("5 long details title", long_title),
+                        ("19 removed preset details", removed_preset_details),
+                        ("13 failure scroll", failure_scroll),
                         ("13 long failure", long_failure),
                         ("13 missing pnpm", missing_pnpm),
                         ("19 vite origin", vite_origin))},

@@ -209,9 +209,10 @@ export const TreeSelect = <T = string>({
         const prefix = "  ".repeat(item.depth);
         const branch = item.hasChildren ? (isExpanded ? "▼ " : "▶ ") : "  ";
         const mark = item.node.checked ? "[✓]" : "[ ]";
-        const lock = item.node.locked
-          ? ` [locked${item.node.reason ? `: ${item.node.reason}` : ""}]`
-          : "";
+        const reasons = item.node.reason?.split(", ") ?? [];
+        const lockText = (reason: string): string =>
+          item.node.locked ? ` [locked${reason ? `: ${reason}` : ""}]` : "";
+        const fullLock = lockText(item.node.reason ?? "");
         const origin = item.node.origin === undefined ? "" : `  ${item.node.origin}`;
         const color = getNodeColor(
           item.node.disabled || item.node.locked,
@@ -220,7 +221,16 @@ export const TreeSelect = <T = string>({
           theme,
         );
         const name = `${focused && isCursor ? "›" : " "} ${prefix}${branch}${mark} ${item.node.label}`;
-        const originColumn = Math.max(name.length, (width ?? 48) - 20);
+        const lock =
+          width !== undefined &&
+          name.length + origin.length + fullLock.length > width &&
+          reasons.length > 1
+            ? lockText(`${reasons[0]} and ${reasons.length - 1} more`)
+            : fullLock;
+        const originColumn = Math.max(
+          name.length,
+          Math.min((width ?? 48) - 20, (width ?? 48) - origin.length - lock.length),
+        );
         const content = truncateRow(
           `${origin ? name.padEnd(originColumn) : name}${origin}${lock}`,
           width,

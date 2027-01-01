@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { stdin, stdout } from "node:process";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 import { ensureTargetDirectoryIsEmpty, generateProject, mergeProject } from "./generator.js";
 import {
@@ -364,7 +365,7 @@ async function installAndCheck(
         else
           rejectRun(
             new Error(
-              `${packageManager} ${args.join(" ")} ${timedOut ? "timed out" : signal?.aborted ? "was cancelled" : `exited ${code ?? terminated}`}\n${output.trim()}`,
+              `${packageManager} ${args.join(" ")} ${timedOut ? "timed out" : signal?.aborted ? "was cancelled" : `exited ${code ?? terminated}`}\n${stripVTControlCharacters(output).trim()}`,
             ),
           );
       });

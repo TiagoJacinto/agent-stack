@@ -1,6 +1,6 @@
 /* @jsxImportSource @opentui/react */
 import { createCliRenderer } from "@opentui/core";
-import { createRoot, useKeyboard, usePaste, useTerminalDimensions } from "@opentui/react";
+import { createRoot, useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { useEffect, useState } from "react";
@@ -365,9 +365,18 @@ function ConfiguratorApp({
     ratingCursor,
     origin: cursorId ? origins[cursorId] : undefined,
     reason: cursorId ? neededBy(cursorId).join(", ") : "",
+    removedPreset:
+      cursorId === undefined
+        ? undefined
+        : chosenPresets.find((preset) => presetFeatures(preset).includes(cursorId)),
     removed,
     selection,
   });
+
+  const detailTitle = details.title === "None" ? "Details · None" : details.title;
+  const titleLimit = Math.max(4, detailsWidth - 4);
+  const shortTitle =
+    detailTitle.length > titleLimit ? detailTitle.slice(0, titleLimit - 1) + "…" : detailTitle;
 
   const markChanged = (): void => {
     setError(undefined);
@@ -460,10 +469,15 @@ function ConfiguratorApp({
     ["", ""],
     ...groups,
     ...(advice.length ? [["Rating advice", advice.join(", ")]] : []),
-  ].flatMap(([heading = "", value = ""]) => wrapReview(heading, value, width - 4));
+  ].flatMap(([heading = "", value = ""]) => wrapReview(heading, value, width - 6));
   const reviewHeight = Math.max(1, height - 8 - warnings.length * 2);
   const lastOffset = Math.max(0, reviewRows.length - reviewHeight);
   const offset = Math.min(reviewOffset, lastOffset);
+  const failureLines = (failure ?? "")
+    .split("\n")
+    .flatMap((line) => line.match(new RegExp(`.{1,${Math.max(1, width - 4)}}`, "gu")) ?? [""]);
+  const failureHeight = Math.max(1, height - 15);
+  const maxFailureOffset = Math.max(0, failureLines.length - failureHeight);
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
       controller.abort();
@@ -472,7 +486,7 @@ function ConfiguratorApp({
     }
     if (page === "failure") {
       if (key.name === "escape" || key.name === "return") onCancel(new Error(failure));
-      if (key.name === "up") setFailureOffset((offset) => offset + 1);
+      if (key.name === "up") setFailureOffset((offset) => Math.min(maxFailureOffset, offset + 1));
       if (key.name === "down") setFailureOffset((offset) => Math.max(0, offset - 1));
       return;
     }
@@ -582,20 +596,7 @@ function ConfiguratorApp({
     }
   });
 
-  usePaste((event) => {
-    if (focus !== "name" || page !== "configure") return;
-    const pasted = new TextDecoder().decode(event.bytes).replace(/[\r\n]/g, "");
-    if (pasted.length > 0) {
-      setName((current) => current + pasted);
-      markChanged();
-    }
-  });
-
   if (page === "progress" || page === "failure") {
-    const failureLines = (failure ?? "")
-      .split("\n")
-      .flatMap((line) => line.match(new RegExp(`.{1,${Math.max(1, width - 4)}}`, "gu")) ?? [""]);
-    const failureHeight = Math.max(1, height - 15);
     const end = Math.max(
       failureHeight,
       failureLines.length -
@@ -696,7 +697,7 @@ function ConfiguratorApp({
         </text>
         <text> </text>
         {reviewRows.slice(offset, offset + reviewHeight).map((line, i) => (
-          <text key={i}>{line || " "}</text>
+          <text key={i}>{"  " + (line || " ")}</text>
         ))}
         <text>
           {lastOffset > 0
@@ -707,9 +708,9 @@ function ConfiguratorApp({
           <text key={w.id}>{w.message} Enter continues without it.</text>
         ))}
         <text>
-          Next: {options.command} the files, install with {packageManager}, run the checks.
+          {"  "}Next: {options.command} the files, install with {packageManager}, run the checks.
         </text>
-        <text>{`enter ${options.command}   esc back (keeps your choices)   ctrl+c quit`}</text>
+        <text>{`  enter ${options.command}   esc back (keeps your choices)   ctrl+c quit`}</text>
       </box>
     );
   }
@@ -720,7 +721,7 @@ function ConfiguratorApp({
         <b> {options.command === "create" ? "New project" : "Merge agent stack"}</b>
       </text>
       <box flexDirection="row">
-        <text>{`${focus === "name" ? "›" : " "} Name        `}</text>
+        <text>{` ${focus === "name" ? "›" : " "} Name        `}</text>
         <TextInput
           value={name}
           focused={focus === "name"}
@@ -733,7 +734,7 @@ function ConfiguratorApp({
       </box>
       <box flexDirection="row">
         <text>
-          {`${focus === "manager" ? "›" : " "} Manager     `}
+          {` ${focus === "manager" ? "›" : " "} Manager     `}
           {autoMergePackageManager ? packageManagerLabel : ""}
         </text>
         <RadioGroup
@@ -752,7 +753,7 @@ function ConfiguratorApp({
         />
       </box>
       <box flexDirection="row">
-        <text>{`${focus === "strictness" ? "›" : " "} Strictness  `}</text>
+        <text>{` ${focus === "strictness" ? "›" : " "} Strictness  `}</text>
         <RadioGroup
           options={[
             { value: "none", label: "None" },
@@ -769,16 +770,17 @@ function ConfiguratorApp({
         />
       </box>
       <box flexDirection="row">
-        <text>{`${focus === "include" ? "›" : " "} Include     `}</text>
+        <text>{` ${focus === "include" ? "›" : " "} Include     `}</text>
         {includePresets.map((preset, index) => (
           <text key={preset}>
             {includes.includes(preset) ? "[✓]" : "[ ]"} {includeLabels[preset]}
-            {focus === "include" && includeCursor === index ? "‹" : " "}
+            {focus === "include" && includeCursor === index ? "‹" : ""}
+            {"  "}
           </text>
         ))}
       </box>
       <box flexDirection="row">
-        <text>{`${focus === "ratings" ? "›" : " "} Ratings     `}</text>
+        <text>{` ${focus === "ratings" ? "›" : " "} Ratings     `}</text>
         {ratingNames.map((rating, index) => (
           <text key={rating}>
             {rating} {ratings[rating] === undefined ? "–" : String(ratings[rating])}
@@ -846,10 +848,11 @@ function ConfiguratorApp({
           width={detailsWidth}
           border
           borderStyle="single"
-          title={details.title === "None" ? "Details · None" : details.title}
+          title={shortTitle}
         >
-          {details.lines.map((line) => (
-            <text key={line}>{line}</text>
+          {detailTitle.length > titleLimit && <text>{detailTitle}</text>}
+          {details.lines.map((line, index) => (
+            <text key={index}>{line}</text>
           ))}
         </box>
       </box>
@@ -857,7 +860,7 @@ function ConfiguratorApp({
         {hiddenAbove > 0 ? `↑ ${hiddenAbove} more   ` : ""}
         {hiddenBelow > 0 ? `↓ ${hiddenBelow} more features` : ""}
       </text>
-      <text>{"←→ change   ↑↓ move   space select   enter review   ctrl+c quit"}</text>
+      <text>{" ←→ change   ↑↓ move   space select   enter review   ctrl+c quit"}</text>
     </box>
   );
 }
@@ -872,6 +875,7 @@ function detailsFor(options: {
   readonly ratingCursor: number;
   readonly origin: string | undefined;
   readonly reason: string;
+  readonly removedPreset: StrictnessLevel | IncludePreset | undefined;
   readonly removed: readonly OptionalFeatureId[];
   readonly selection: FeatureSelection;
 }): { title: string; lines: readonly string[] } {
@@ -901,7 +905,13 @@ function detailsFor(options: {
       "",
       ...(options.reason ? ["Needed by " + options.reason + "."] : []),
       removed
-        ? "You removed it; press space to add it back."
+        ? (options.removedPreset === undefined
+            ? ""
+            : "Part of the " +
+              (isStrictnessLevel(options.removedPreset)
+                ? strictnessCopy[options.removedPreset].title
+                : includeLabels[options.removedPreset]) +
+              " preset. ") + "You removed it; press space to add it back."
         : options.selection.features.includes(id)
           ? options.origin === "you"
             ? "You selected it."

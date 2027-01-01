@@ -37,7 +37,7 @@ export const StatusMessage = ({ variant = "info", children }: StatusMessageProps
           : theme.colors.foreground;
 
   return (
-    <box flexDirection="row">
+    <box flexDirection="row" paddingLeft={2}>
       {variant === "loading" ? <Spinner /> : <text fg={color}>{ICONS[variant]} </text>}
       <text fg={theme.colors.foreground}>{children}</text>
     </box>

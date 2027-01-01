@@ -6,7 +6,7 @@
  * and adapted so focus is controlled, the cursor starts at the end of a value,
  * and typed characters can come from the key sequence. See ./LICENSE.
  */
-import { useKeyboard } from "@opentui/react";
+import { useKeyboard, usePaste } from "@opentui/react";
 import { useEffect, useRef, useState } from "react";
 
 import { useTheme } from "./theme.js";
@@ -72,6 +72,16 @@ export const TextInput = ({
     const next = value.slice(0, cursorOffset) + typed + value.slice(cursorOffset);
     setCursorOffset(cursorOffset + typed.length);
     lastEdit.current = next;
+    onChange?.(next);
+  });
+
+  usePaste((event) => {
+    if (!focused) return;
+    const pasted = new TextDecoder().decode(event.bytes).replace(/[\r\n]/g, "");
+    if (pasted.length === 0) return;
+    const next = value.slice(0, cursorOffset) + pasted + value.slice(cursorOffset);
+    lastEdit.current = next;
+    setCursorOffset(cursorOffset + pasted.length);
     onChange?.(next);
   });
 

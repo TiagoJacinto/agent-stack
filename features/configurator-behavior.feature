@@ -35,3 +35,18 @@ Feature: Operate the configurator in a terminal
     Given the built configurator is available
     When the generated project check fails
     Then the failure screen identifies the failed stage and lets me exit
+
+  Scenario: Navigate repeatedly without losing the display
+    Given the built configurator is available
+    When I move repeatedly between the settings and feature list
+    Then the screen keeps its rows and exactly one cursor
+
+  Scenario: Paste into the middle of a project name
+    Given the built configurator is available
+    When I paste text at the name cursor and continue typing
+    Then the name keeps the pasted and typed text at that position
+
+  Scenario: Read a colored tool error
+    Given the built configurator is available
+    When the package manager reports a colored error
+    Then the failure screen shows the message without terminal codes

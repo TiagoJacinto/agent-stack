@@ -13,7 +13,16 @@ const scenarios = [
     "Stop from the configurator",
     "I press Ctrl+C in the terminal",
     "the configurator exits and restores the terminal",
-    ["3 ctrl+c 80x24", "3 ctrl+c 181x49"],
+    [
+      "3 ctrl+c 80x24",
+      "3 ctrl+c 181x49",
+      "3 ctrl+c review 80x24",
+      "3 ctrl+c review 181x49",
+      "3 ctrl+c progress 80x24",
+      "3 ctrl+c progress 181x49",
+      "3 ctrl+c failure 80x24",
+      "3 ctrl+c failure 181x49",
+    ],
   ],
   [
     "See hidden feature rows",
@@ -50,6 +59,24 @@ const scenarios = [
     "the generated project check fails",
     "the failure screen identifies the failed stage and lets me exit",
     ["13 check failure 80x24", "13 check failure 181x49"],
+  ],
+  [
+    "Navigate repeatedly without losing the display",
+    "I move repeatedly between the settings and feature list",
+    "the screen keeps its rows and exactly one cursor",
+    ["1 repeated navigation 80x24", "1 repeated navigation 181x49"],
+  ],
+  [
+    "Paste into the middle of a project name",
+    "I paste text at the name cursor and continue typing",
+    "the name keeps the pasted and typed text at that position",
+    ["1 paste in name 80x24", "1 paste in name 181x49"],
+  ],
+  [
+    "Read a colored tool error",
+    "the package manager reports a colored error",
+    "the failure screen shows the message without terminal codes",
+    ["2 colored failure 80x24", "2 colored failure 181x49"],
   ],
 ] as const;
 
