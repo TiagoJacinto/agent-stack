@@ -107,19 +107,18 @@ async function main(): Promise<void> {
   if (!options.nonInteractive && !stdin.isTTY) {
     throw new Error("Interactive configuration requires a TTY. Use --no-interactive with flags.");
   }
-  const needsInput =
-    !options.nonInteractive && options.command === "merge" && options.targetDirectory === undefined;
-  const input = await createInputReader(needsInput);
+  const input = await createInputReader(false);
 
   try {
     let projectName = options.command === "create" ? options.name : undefined;
     if (projectName !== undefined) validateProjectName(projectName);
     let targetDirectory =
-      options.command === "create"
-        ? resolve(projectName ?? "my-project")
-        : (options.targetDirectory ??
-          (options.nonInteractive ? undefined : (await input.ask("Project directory: ")).trim()));
-    if (targetDirectory === undefined || targetDirectory.length === 0) {
+      options.command === "create" ? resolve(projectName ?? "my-project") : options.targetDirectory;
+    if (
+      options.command === "merge" &&
+      options.nonInteractive &&
+      (targetDirectory === undefined || targetDirectory.length === 0)
+    ) {
       throw new Error("Project directory is required.");
     }
     let selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>;
@@ -132,6 +131,9 @@ async function main(): Promise<void> {
       const requestedSelection = selectNonInteractive(options, preselectedFeatures);
       selection = await confirmSelectionWarnings(input, requestedSelection, true);
       if (options.command === "create") {
+        if (targetDirectory === undefined) {
+          throw new Error("--name is required when creating a project non-interactively.");
+        }
         await ensureTargetDirectoryIsEmpty(targetDirectory);
       }
     } else {
@@ -156,12 +158,22 @@ async function main(): Promise<void> {
         await ensureTargetDirectoryIsEmpty(targetDirectory);
       } else {
         targetDirectory = configured.targetDirectory;
+        if (targetDirectory.length === 0) {
+          throw new Error("Project directory is required.");
+        }
       }
       declined = new Set(options.without);
       selection = requestedSelection;
     }
     const rating = ratingRecord(ratings, selection.features, declined);
     if (selection.mode === "features") selection = { ...selection, rating };
+    if (targetDirectory === undefined || targetDirectory.length === 0) {
+      throw new Error(
+        options.command === "merge"
+          ? "Project directory is required."
+          : "Project name is required.",
+      );
+    }
     const result =
       options.command === "create"
         ? await generateProject({ targetDirectory, selection })

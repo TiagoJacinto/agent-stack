@@ -25,7 +25,7 @@ Mutation testing runs through the `mutation` script, and in its own GitHub Actio
 
 1. Build with `bun run build`.
 2. Run `bun dist/cli.js create --name my-project --preset <level>`, where `<level>` is `minimum`, `low`, `medium`, `high`, or `maximum`. Interactive create and merge commands open a one-screen OpenTUI + React configurator with a dependency-aware checkbox tree, details pane, presets, ratings, package-manager selection, and a final review. Flag-only commands still run on Node.
-3. To add capabilities to an existing project, run `node dist/cli.js merge path/to/project --preset minimum` (or omit `--preset` to configure individual features).
+3. To add capabilities to an existing project, run `bun dist/cli.js merge path/to/project` for the one-screen configurator, or `node dist/cli.js merge path/to/project --preset minimum` for flag-only use. Omitting `--preset` selects individual features. Interactive merge can omit the path and set the directory on the same screen.
 4. The command installs dependencies, runs the generated project's `check`, and prints a `Recreate:` command. Non-TTY execution never prompts. Use `--no-interactive` with `--preset`, `--features`, or ratings.
 
 The interactive configurator needs Bun 1.3.14 or later and a terminal. An 80×24 pseudo-terminal check covers open/close, scroll, toggle, locked rows, resize, create, install, and check. If the screen looks wrong, press Esc or Ctrl+C and rerun with `--no-interactive` plus `--preset` or `--features`.

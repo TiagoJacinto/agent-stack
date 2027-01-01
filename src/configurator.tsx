@@ -99,7 +99,9 @@ function ConfiguratorApp({
   const { width, height } = useTerminalDimensions();
   const [page, setPage] = useState<"configure" | "review">("configure");
   const [focus, setFocus] = useState<FocusField>("tree");
-  const [name, setName] = useState(options.name ?? "my-project");
+  const [name, setName] = useState(
+    options.command === "merge" ? (options.targetDirectory ?? ".") : (options.name ?? "my-project"),
+  );
   const [packageManager, setPackageManager] = useState<PackageManager>(
     isPackageManager(options.packageManager) ? options.packageManager : "pnpm",
   );
@@ -154,6 +156,12 @@ function ConfiguratorApp({
       setFocus("name");
       return;
     }
+    if (options.command === "merge" && projectName.length === 0) {
+      setError("Project directory is required.");
+      setPage("configure");
+      setFocus("name");
+      return;
+    }
     if (warnings.length > 0 && !warningAccepted) {
       setError(warnings.map(({ message }) => message).join(" "));
       return;
@@ -166,8 +174,7 @@ function ConfiguratorApp({
             warnings.flatMap(({ omitted }) => omitted),
           );
     onFinish({
-      targetDirectory:
-        options.command === "merge" ? (options.targetDirectory ?? projectName) : projectName,
+      targetDirectory: projectName,
       selection: resolved,
       ratings,
     });
@@ -253,7 +260,7 @@ function ConfiguratorApp({
         </text>
         <text> </text>
         <text>
-          Project: {options.command === "merge" ? (options.targetDirectory ?? name) : name}
+          {options.command === "merge" ? "Directory" : "Project"}: {name}
         </text>
         <text>Package manager: {packageManager}</text>
         <text>Preset: {preset ?? "individual features"}</text>
@@ -287,7 +294,8 @@ function ConfiguratorApp({
       </text>
       <box flexDirection="row">
         <text fg={focus === "name" ? "#7C3AED" : "#FFFFFF"}>
-          {focus === "name" ? ">" : " "} Name: {name}
+          {focus === "name" ? ">" : " "} {options.command === "merge" ? "Directory" : "Name"}:{" "}
+          {name}
         </text>
         <text> </text>
         <text fg={focus === "package-manager" ? "#7C3AED" : "#FFFFFF"}>
