@@ -3,7 +3,7 @@ import { createCliRenderer } from "@opentui/core";
 import { createRoot, useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   capabilityGraph,
@@ -484,9 +484,14 @@ function ConfiguratorApp({
         packageManager +
         " check"
       : "";
-  const failureLines = ((failure ?? "") + recovery)
-    .split("\n")
-    .flatMap((line) => line.match(new RegExp(`.{1,${Math.max(1, width - 2)}}`, "gu")) ?? [""]);
+  const failureLines = useMemo(
+    () =>
+      ((failure ?? "") + recovery)
+        .replace(/\r\n?/g, "\n")
+        .split("\n")
+        .flatMap((line) => wrapTerminalLine(line, Math.max(1, width - 2))),
+    [failure, recovery, width],
+  );
   const detailRows =
     progress.detail === undefined
       ? 0
@@ -749,7 +754,7 @@ function ConfiguratorApp({
       <box flexDirection="row">
         <text>
           {` ${focus === "manager" ? "›" : " "} Manager     `}
-          {autoMergePackageManager ? packageManagerLabel : ""}
+          {autoMergePackageManager ? packageManagerLabel + " " : ""}
         </text>
         <RadioGroup
           options={[
@@ -956,7 +961,42 @@ function wrapReview(heading: string, value: string, width: number): string[] {
   return lines;
 }
 
+function terminalWidth(value: string): number {
+  return (
+    globalThis as typeof globalThis & { Bun: { stringWidth: (text: string) => number } }
+  ).Bun.stringWidth(value);
+}
+
 function fitLine(value: string, width: number): string {
   const limit = Math.max(1, width);
-  return value.length > limit ? value.slice(0, limit - 1) + "…" : value;
+  return terminalWidth(value) > limit
+    ? (wrapTerminalLine(value, Math.max(1, limit - 1))[0] ?? "") + "…"
+    : value;
+}
+
+/** Breaks failure output into rows measured in terminal columns. */
+function wrapTerminalLine(line: string, limit: number): string[] {
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const rows: string[] = [];
+  let row = "";
+  let columns = 0;
+  const append = (text: string, cells: number): void => {
+    if (columns > 0 && columns + cells > limit) {
+      rows.push(row);
+      row = "";
+      columns = 0;
+    }
+    row += text;
+    columns += cells;
+  };
+  for (const { segment } of segmenter.segment(line)) {
+    if (segment === "\t") {
+      const count = 8 - (columns % 8);
+      for (let index = 0; index < count; index += 1) append(" ", 1);
+    } else {
+      append(segment, terminalWidth(segment));
+    }
+  }
+  rows.push(row);
+  return rows;
 }

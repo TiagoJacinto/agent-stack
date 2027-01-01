@@ -65,3 +65,8 @@ Feature: Operate the configurator in a terminal
     Given the built configurator is available
     When I scroll a long failure and resize the terminal
     Then scrolling and the error lines remain correct
+
+  Scenario: Read wide tool output on the failure screen
+    Given the built configurator is available
+    When the package manager reports wide characters and tabs
+    Then the failure screen keeps the output and recovery steps visible

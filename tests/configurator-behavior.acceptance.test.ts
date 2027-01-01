@@ -106,6 +106,21 @@ const scenarios = [
       "13 long failure heading 181x49",
     ],
   ],
+  [
+    "Read wide tool output on the failure screen",
+    "the package manager reports wide characters and tabs",
+    "the failure screen keeps the output and recovery steps visible",
+    [
+      "13 one wide failure line 80x24",
+      "13 one wide failure line 181x49",
+      "13 repeated emoji failure 80x24",
+      "13 repeated emoji failure 181x49",
+      "13 repeated CJK failure 80x24",
+      "13 repeated CJK failure 181x49",
+      "13 tabbed failure 80x24",
+      "13 tabbed failure 181x49",
+    ],
+  ],
 ] as const;
 
 describeFeature(feature, ({ Scenario, AfterEachScenario }) => {

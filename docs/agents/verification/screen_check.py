@@ -542,6 +542,37 @@ def progress_spacing(cols, rows):
         return footer > 0 and not lines[footer - 1].strip(), "progress footer has a blank line above it", text
 
 
+def wide_failure(cols, rows, kind):
+    def prepare(cwd):
+        script = cwd / "pnpm"
+        if kind == "single":
+            body = "i=0\nwhile [ $i -lt 60 ]; do echo line-$i >&2; i=$((i+1)); done\n" + "printf '%s\\n' '🚀" + "x" * (cols - 3) + "' >&2\n"
+        elif kind == "emoji":
+            body = "i=0\nwhile [ $i -lt 40 ]; do printf '%s\\n' '🚀" + "x" * (cols - 3) + "' >&2; i=$((i+1)); done\n"
+        elif kind == "cjk":
+            body = "i=0\nwhile [ $i -lt 40 ]; do printf '%s\\n' '日本語" + "x" * (cols - 3) + "' >&2; i=$((i+1)); done\n"
+        else:
+            body = "i=0\nwhile [ $i -lt 40 ]; do printf 'a\\tb\\t%s\\n' '" + "x" * (cols - 3) + "' >&2; i=$((i+1)); done\n"
+        script.write_text("#!/bin/sh\n" + body + "echo REAL-ERROR >&2\nexit 1\n")
+        script.chmod(0o755)
+    with Screen(cols, rows, prepare, "create --name app") as s:
+        s.keys("Enter", "Enter", pause=0.2)
+        seen = s.wait(lambda text: "installing failed" in text, 15)
+        text = s.text()
+        lines = [int(x) for x in re.findall(r"line-(\d+)", text)]
+        consecutive = kind != "single" or (len(lines) >= 2 and lines[-1] == 59 and all(b == a + 1 for a,b in zip(lines,lines[1:])))
+        marker = {"single": "🚀", "emoji": "🚀", "cjk": "日本語", "tabs": "a       b"}[kind]
+        ok = seen and consecutive and marker in text and all(label in text for label in ("✗ Installing", "REAL-ERROR", "To finish:", "scroll error output", "enter or esc exit"))
+        return ok, f"{kind} failure output fits without hidden rows", text
+
+
+def merge_manager_spacing():
+    with Screen(80, 24, args="merge .") as s:
+        s.wait(lambda text: "auto (pnpm)" in text, 5)
+        text = s.text()
+        return "auto (pnpm) ◉ pnpm" in text, "auto-detected manager is separated from its options", text
+
+
 def wide_lock_reasons():
     with Screen(181, 49, args="create --preset medium,control-plane") as s:
         text = s.text()
@@ -614,6 +645,7 @@ CHECKS = {
     "20 change keeps preset 181x49": lambda: change_keeps_preset(181, 49),
     "failure screen": failure_screen,
     "8 wide lock reasons": wide_lock_reasons,
+    "merge manager spacing": merge_manager_spacing,
     **{f"{name} {cols}x{rows}": (lambda fn=fn, cols=cols, rows=rows: fn(cols, rows))
        for cols, rows in ((80, 24), (181, 49))
        for name, fn in (("3 ctrl+c", ctrl_c),
@@ -642,6 +674,10 @@ CHECKS = {
                         ("11 name cursor after review", name_cursor_review),
                         ("13 resize failure scroll", failure_resize_scroll),
                         ("13 long failure heading", long_failure_heading),
+                        ("13 one wide failure line", lambda c,r: wide_failure(c,r,"single")),
+                        ("13 repeated emoji failure", lambda c,r: wide_failure(c,r,"emoji")),
+                        ("13 repeated CJK failure", lambda c,r: wide_failure(c,r,"cjk")),
+                        ("13 tabbed failure", lambda c,r: wide_failure(c,r,"tabs")),
                         ("13 progress spacing", progress_spacing),
                         ("2 colored failure", colored_failure),
                         ("5 long details title", long_title),
