@@ -72,9 +72,17 @@ export async function runConfigurator(options: ConfiguratorOptions): Promise<Con
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    const restore = (error: unknown): void => {
+      cancel(error instanceof Error ? error : new Error(String(error)));
+    };
+    const detach = (): void => {
+      process.off("uncaughtException", restore);
+      process.off("unhandledRejection", restore);
+    };
     const finish = (result: ConfiguratorResult): void => {
       if (settled) return;
       settled = true;
+      detach();
       root.unmount();
       renderer.destroy();
       resolve(result);
@@ -82,14 +90,12 @@ export async function runConfigurator(options: ConfiguratorOptions): Promise<Con
     const cancel = (error: Error): void => {
       if (settled) return;
       settled = true;
+      detach();
       root.unmount();
       renderer.destroy();
       reject(error);
     };
 
-    const restore = (error: unknown): void => {
-      cancel(error instanceof Error ? error : new Error(String(error)));
-    };
     process.once("uncaughtException", restore);
     process.once("unhandledRejection", restore);
     try {

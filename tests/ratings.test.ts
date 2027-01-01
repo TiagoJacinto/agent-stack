@@ -284,6 +284,60 @@ describe("rating options", () => {
     });
   });
 
+  it("creates from complete flags in a TTY without opening the configurator", async () => {
+    const workspace = await temporaryDirectory();
+    const script = `
+import fcntl, os, pty, select, struct, termios, time, sys
+cwd, cli = sys.argv[1], sys.argv[2]
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(cwd)
+    os.environ["TERM"] = "xterm-256color"
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    os.execvp("node", ["node", cli, "--name", "tty-flags", "--preset", "minimum", "--package-manager", "bun"])
+out = b""
+end = time.time() + 30
+status = None
+while time.time() < end:
+    if select.select([fd], [], [], 0.05)[0]:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            break
+        out += chunk
+    waited = os.waitpid(pid, os.WNOHANG)
+    if waited[0] == pid:
+        status = waited[1]
+        break
+if status is None:
+    waited = os.waitpid(pid, 0)
+    status = waited[1]
+sys.stdout.buffer.write(out)
+raise SystemExit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
+`;
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+      (done, reject) => {
+        const child = spawn("python3", ["-c", script, workspace, resolve("dist/cli.js")], {
+          cwd: workspace,
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+        child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+        child.once("error", reject);
+        child.once("close", (code) => done({ code, stdout, stderr }));
+      },
+    );
+
+    const output = `${result.stdout}${result.stderr}`;
+    expect(result.code, output).toBe(0);
+    expect(output).toContain("Recreate:");
+    expect(output).not.toContain("Create better agent stack");
+    expect(await readdir(workspace)).toContain("tty-flags");
+  });
+
   it("rejects an invalid rating in a TTY without opening the configurator", async () => {
     const workspace = await temporaryDirectory();
     const script = `

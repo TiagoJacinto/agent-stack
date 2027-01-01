@@ -241,8 +241,8 @@ while time.time() < conflict_deadline:
         break
 if not conflict_exited:
     try:
-        waited = os.waitpid(conflict_pid, os.WNOHANG)
-        conflict_exited = waited[0] == conflict_pid
+        os.waitpid(conflict_pid, 0)
+        conflict_exited = True
     except ChildProcessError:
         conflict_exited = True
 conflict_text = conflict_out.decode(errors="replace")
