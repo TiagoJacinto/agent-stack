@@ -1,25 +1,28 @@
 #!/usr/bin/env node
 
 import { createInterface } from "node:readline/promises";
-import { execFile, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { stdin, stdout } from "node:process";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { stripVTControlCharacters } from "node:util";
 
 import { ensureTargetDirectoryIsEmpty, generateProject, mergeProject } from "./generator.js";
 import {
+  combinedPresetSelection,
+  combinedRequested,
   createFeatureSelection,
   featureCatalog,
   linterFeatures,
   packageManagers,
+  parsePresetList,
   type PackageManager,
-  presetSelection,
-  presets,
   omitFeatures,
+  refuseRequiredRemovals,
   selectionWarnings,
+  type FeatureSelection,
   type OptionalFeatureId,
 } from "./catalog.js";
 import {
@@ -38,7 +41,6 @@ import {
 
 const require = createRequire(import.meta.url);
 const packageVersion = readPackageVersion(require("../package.json"));
-const executeFile = promisify(execFile);
 
 function readPackageVersion(loaded: unknown): string {
   if (
@@ -76,7 +78,8 @@ async function main(): Promise<void> {
       "Usage: create-better-agent-stack [create|merge] [directory] [options]\n\n" +
         "Interactive commands open a one-screen OpenTUI configurator on Bun (>=1.3.14). Non-TTY commands require flags and never prompt.\n" +
         "Flag-only use stays available on Node (>=24). If the screen looks wrong, cancel and rerun with --no-interactive plus --preset or --features.\n" +
-        "Options: --name <name> --preset <minimum|low|medium|high|maximum> --features <ids> --package-manager <pnpm|bun> --no-interactive\n" +
+        "Options: --name <name> --preset <minimum|low|medium|high|maximum|web-app|control-plane|ui-kit|browser-tests> --features <ids> --package-manager <pnpm|bun> --no-interactive\n" +
+        "A --preset value is a comma-separated list: at most one strictness level, plus any Include presets.\n" +
         "Ratings: --danger --complexity --vagueness --exposure --without <ids>\n" +
         "The default package manager is pnpm and must already be on PATH. If it is missing, the generated project is kept and the command exits 1.\n",
     );
@@ -112,7 +115,9 @@ async function main(): Promise<void> {
     options.nonInteractive || options.preset !== undefined || !stdin.isTTY
       ? []
       : ratingNames.filter((name) => options.ratings[name] === undefined);
-  checkDeclined(options.without, options.ratings, preselectedFeatures, unasked);
+  const presetFeatures =
+    options.preset === undefined ? [] : combinedRequested(parsePresetList(options.preset));
+  checkDeclined(options.without, options.ratings, preselectedFeatures, unasked, presetFeatures);
   if (preselectedFeatures.length > 0) {
     createFeatureSelection(preselectedFeatures);
   }
@@ -139,7 +144,7 @@ async function main(): Promise<void> {
     ) {
       throw new Error("Project directory is required.");
     }
-    let selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>;
+    let selection: FeatureSelection;
     let ratings = options.ratings;
     let declined: ReadonlySet<SuggestionId> = new Set(options.without);
     let packageManagerExplicit = options.packageManager !== undefined;
@@ -157,7 +162,8 @@ async function main(): Promise<void> {
       }
     } else {
       await ensureInteractiveRuntime();
-      const { runConfigurator } = await import("./configurator.js");
+      const { runConfigurator } = await loadConfigurator();
+      let summary = "";
       const configured = await runConfigurator({
         command: options.command,
         name: projectName,
@@ -167,26 +173,89 @@ async function main(): Promise<void> {
         packageManager: options.packageManager,
         ratings: options.ratings,
         without: options.without,
+        runWork: async (configuredResult, progress, signal) => {
+          ratings = configuredResult.ratings;
+          declined = new Set(configuredResult.declined);
+          selection = configuredResult.selection;
+          refuseRequiredRemovals(selection);
+          packageManagerExplicit = configuredResult.packageManagerExplicit;
+          if (options.command === "create") {
+            projectName = configuredResult.targetDirectory;
+            validateProjectName(projectName);
+            targetDirectory = resolve(projectName);
+            await ensureTargetDirectoryIsEmpty(targetDirectory);
+          } else {
+            targetDirectory = configuredResult.targetDirectory;
+            if (targetDirectory.length === 0) {
+              throw new Error("Project directory is required.");
+            }
+          }
+          const rating = ratingRecord(ratings, selection.features, declined);
+          if (rating !== undefined) selection = { ...selection, rating };
+          if (targetDirectory === undefined || targetDirectory.length === 0) {
+            throw new Error(
+              options.command === "merge"
+                ? "Project directory is required."
+                : "Project name is required.",
+            );
+          }
+          progress({ files: "running" });
+          const result =
+            options.command === "create"
+              ? await generateProject({ targetDirectory, selection })
+              : await mergeProject({
+                  targetDirectory,
+                  selection,
+                  packageManagerExplicit,
+                });
+          progress({ files: "done" });
+          const packageManager = result.packageManager;
+          if (packageManager === "pnpm" && !executableOnPath("pnpm")) {
+            progress({
+              install: "failed",
+              check: "skipped",
+              detail: "pnpm is not installed.",
+            });
+            throw new Error(missingPnpmMessage(result.directory));
+          }
+          await installAndCheck(result.directory, packageManager, progress, signal);
+          const origin =
+            selection.mode === "preset"
+              ? `the ${(selection.presets ?? [selection.preset]).filter(Boolean).join(", ")} preset`
+              : "selected features";
+          const recreate = recreateCommand({
+            command: options.command,
+            targetDirectory,
+            projectName,
+            selection: { ...selection, packageManager },
+            ratings,
+            declined,
+          });
+          const report =
+            rating === undefined
+              ? ""
+              : "Suggestions from project ratings:\n" +
+                ratingReport(rating, result.rating ?? rating, selection.features, declined).join(
+                  "\n",
+                ) +
+                "\n";
+          summary =
+            report +
+            `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} using ${packageManager} (${result.files.length} files).\n` +
+            result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("") +
+            `Recreate: ${recreate}\n`;
+        },
       });
       ratings = configured.ratings;
-      const requestedSelection = configured.selection;
-      if (options.command === "create") {
-        projectName = configured.targetDirectory;
-        validateProjectName(projectName);
-        targetDirectory = resolve(projectName);
-        await ensureTargetDirectoryIsEmpty(targetDirectory);
-      } else {
-        targetDirectory = configured.targetDirectory;
-        if (targetDirectory.length === 0) {
-          throw new Error("Project directory is required.");
-        }
-      }
       declined = new Set(configured.declined);
-      selection = requestedSelection;
+      selection = configured.selection;
       packageManagerExplicit = configured.packageManagerExplicit;
+      stdout.write(summary);
+      return;
     }
+    refuseRequiredRemovals(selection);
     const rating = ratingRecord(ratings, selection.features, declined);
-    if (selection.mode === "features") selection = { ...selection, rating };
+    if (rating !== undefined) selection = { ...selection, rating };
     if (targetDirectory === undefined || targetDirectory.length === 0) {
       throw new Error(
         options.command === "merge"
@@ -204,7 +273,7 @@ async function main(): Promise<void> {
           });
     const origin =
       selection.mode === "preset"
-        ? `the ${capitalize(selection.preset)} preset`
+        ? `the ${(selection.presets ?? [selection.preset]).filter(Boolean).join(", ")} preset`
         : "selected features";
 
     if (rating !== undefined) {
@@ -242,16 +311,80 @@ async function main(): Promise<void> {
   }
 }
 
-async function installAndCheck(directory: string, packageManager: PackageManager): Promise<void> {
+async function installAndCheck(
+  directory: string,
+  packageManager: PackageManager,
+  progress?: (update: import("./configurator.js").ProgressUpdate) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  let installed = false;
+  const run = async (args: string[]) => {
+    signal?.throwIfAborted();
+    await new Promise<void>((resolveRun, rejectRun) => {
+      const processGroup = signal !== undefined && process.platform !== "win32";
+      const child = spawn(packageManager, args, {
+        cwd: directory,
+        detached: processGroup,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      let timedOut = false;
+      const append = (chunk: Buffer) => {
+        output = (output + chunk.toString()).slice(-1_000_000);
+      };
+      child.stdout.on("data", append);
+      child.stderr.on("data", append);
+      const sendSignal = (signalName: NodeJS.Signals) => {
+        try {
+          if (processGroup && child.pid !== undefined) process.kill(-child.pid, signalName);
+          else child.kill(signalName);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      };
+      const stop = () => {
+        sendSignal("SIGTERM");
+        setTimeout(() => sendSignal("SIGKILL"), 1_000).unref();
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, 120_000);
+      signal?.addEventListener("abort", stop, { once: true });
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+      };
+      child.once("error", (error) => {
+        cleanup();
+        rejectRun(error);
+      });
+      child.once("close", (code, terminated) => {
+        cleanup();
+        if (code === 0 && !timedOut && !signal?.aborted) resolveRun();
+        else
+          rejectRun(
+            new Error(
+              `${packageManager} ${args.join(" ")} ${timedOut ? "timed out" : signal?.aborted ? "was cancelled" : `exited ${code ?? terminated}`}\n${stripVTControlCharacters(output).trim()}`,
+            ),
+          );
+      });
+    });
+  };
   try {
-    if (packageManager === "bun") {
-      await executeFile("bun", ["install"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
-      await executeFile("bun", ["check"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
-      return;
-    }
-    await runPnpm("pnpm", directory, process.env);
+    progress?.({ install: "running" });
+    await run(
+      packageManager === "bun"
+        ? ["install"]
+        : ["install", "--no-frozen-lockfile", "--prefer-offline"],
+    );
+    installed = true;
+    progress?.({ install: "done", check: "running" });
+    await run(["check"]);
+    progress?.({ check: "done" });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    progress?.(installed ? { check: "failed" } : { install: "failed", check: "skipped" });
     const output = commandErrorText(error);
     const extra = output !== "" && !detail.includes(output) ? `\n${output}` : "";
     throw new Error(`Generated project verification failed after install/check: ${detail}${extra}`);
@@ -285,22 +418,6 @@ function readCommandStream(error: object, key: "stderr" | "stdout"): string {
   if (typeof value === "string") return value.trim();
   if (value instanceof Uint8Array) return new TextDecoder().decode(value).trim();
   return "";
-}
-
-async function runPnpm(pnpm: string, directory: string, env: NodeJS.ProcessEnv): Promise<void> {
-  // Merge has just edited package.json. A frozen lockfile, the CI default, cannot match yet.
-  await executeFile(pnpm, ["install", "--no-frozen-lockfile", "--prefer-offline"], {
-    cwd: directory,
-    timeout: 120_000,
-    encoding: "utf8",
-    env,
-  });
-  await executeFile(pnpm, ["check"], {
-    cwd: directory,
-    timeout: 120_000,
-    encoding: "utf8",
-    env,
-  });
 }
 
 function executableOnPath(name: string): boolean {
@@ -386,14 +503,7 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
   } else if (name !== undefined) {
     throw new Error("--name can only be used when creating a project.");
   }
-  if (preset !== undefined && features !== undefined) {
-    throw new Error("--preset and --features cannot be combined.");
-  }
-  if (preset !== undefined && (Object.keys(ratings).length > 0 || without.length > 0)) {
-    throw new Error(
-      "--preset and rating options (--danger, --complexity, --vagueness, --exposure, --without) cannot be combined.",
-    );
-  }
+  if (preset !== undefined) parsePresetList(preset);
   return {
     command,
     targetDirectory,
@@ -424,6 +534,21 @@ function bunMeetsMinimum(version: string): boolean {
   return true;
 }
 
+async function loadConfigurator(): Promise<typeof import("./configurator.js")> {
+  try {
+    return await import("./configurator.js");
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/Cannot find (?:package|module) '(?:@opentui\/|react(?:-reconciler)?)/.test(detail)) {
+      throw new Error(
+        `Interactive configuration requires the bundled OpenTUI and React packages. Reinstall create-better-agent-stack, or use --no-interactive with flags. ${detail}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
 async function ensureInteractiveRuntime(): Promise<void> {
   const version = bunVersion();
   if (version !== undefined) {
@@ -451,27 +576,43 @@ function validateProjectName(name: string): void {
 }
 
 function selectPreset(value: string, packageManagerValue?: string) {
-  if (!(presets as readonly string[]).includes(value)) {
-    throw new Error(`Unknown preset "${value}". Available presets: ${presets.join(", ")}.`);
-  }
-  return presetSelection(
-    value as (typeof presets)[number],
-    selectPackageManager(packageManagerValue),
-  );
+  return combinedPresetSelection(parsePresetList(value), selectPackageManager(packageManagerValue));
 }
 
 export function selectNonInteractive(
   options: CliOptions,
   requestedFeatures: readonly OptionalFeatureId[],
 ) {
-  if (options.preset !== undefined && options.features !== undefined) {
-    throw new Error("A preset and individual features cannot be combined.");
+  const packageManager = selectPackageManager(options.packageManager);
+  const declinedFeatures = options.without.filter((id): id is OptionalFeatureId =>
+    featureCatalog.some((feature) => feature.id === id),
+  );
+  if (options.preset !== undefined) {
+    const chosen = parsePresetList(options.preset);
+    const extra = withSuggestions(
+      requestedFeatures,
+      suggestions(options.ratings),
+      new Set(options.without),
+    );
+    let selection = combinedPresetSelection(chosen, packageManager, extra, declinedFeatures);
+    if (selection.requested.includes("ultracite") && !hasSelectedLinter(selection.requested)) {
+      selection = combinedPresetSelection(
+        chosen,
+        packageManager,
+        [...extra, "oxlint"],
+        declinedFeatures,
+      );
+      selection = { ...selection, requested: combinedRequested(chosen, extra, declinedFeatures) };
+    }
+    refuseRequiredRemovals(selection);
+    return selection;
   }
 
-  const packageManager = selectPackageManager(options.packageManager);
-  if (options.preset !== undefined) return selectPreset(options.preset, packageManager);
-
-  if (options.features === undefined && Object.keys(options.ratings).length === 0) {
+  if (
+    options.features === undefined &&
+    Object.keys(options.ratings).length === 0 &&
+    options.without.length === 0
+  ) {
     throw new Error(
       "A preset or explicit feature selection is required in non-interactive mode. A rating also selects features.",
     );
@@ -480,13 +621,22 @@ export function selectNonInteractive(
     requestedFeatures,
     suggestions(options.ratings),
     new Set(options.without),
-  );
+  ).filter((feature) => !declinedFeatures.includes(feature));
   const selection = createFeatureSelection(requested, packageManager);
+  const withOmitted =
+    declinedFeatures.length === 0 ? selection : { ...selection, omitted: declinedFeatures };
   if (requested.includes("ultracite") && !hasSelectedLinter(requested)) {
     const withDefaultBackend = createFeatureSelection([...requested, "oxlint"], packageManager);
-    return { ...withDefaultBackend, requested: selection.requested };
+    const resolved = {
+      ...withDefaultBackend,
+      requested: selection.requested,
+      omitted: withOmitted.omitted,
+    };
+    refuseRequiredRemovals(resolved);
+    return resolved;
   }
-  return selection;
+  refuseRequiredRemovals(withOmitted);
+  return withOmitted;
 }
 
 /** Accepted instructions live in AGENTS.md, which the agent-context feature generates. */
@@ -509,15 +659,11 @@ function selectPackageManager(value?: string): PackageManager {
   throw new Error(`Unknown package manager "${value}". Available: ${packageManagers.join(", ")}.`);
 }
 
-function capitalize(value: string): string {
-  return `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
-}
-
 function recreateCommand(options: {
   readonly command: "create" | "merge";
   readonly targetDirectory: string;
   readonly projectName: string | undefined;
-  readonly selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>;
+  readonly selection: FeatureSelection;
   readonly ratings: Ratings;
   readonly declined: ReadonlySet<SuggestionId>;
 }): string {
@@ -526,26 +672,34 @@ function recreateCommand(options: {
       ? shellQuote(options.targetDirectory)
       : `--name ${shellQuote(options.projectName ?? options.targetDirectory.split("/").at(-1) ?? "my-project")}`;
   const parts = ["create-better-agent-stack", options.command, target, "--no-interactive"];
-  if (options.selection.mode === "preset") {
-    parts.push(`--preset ${options.selection.preset}`);
-  } else {
+  const chosen = options.selection.presets ?? [];
+  if (chosen.length > 0) {
+    parts.push(`--preset ${chosen.join(",")}`);
+  }
+  const extra = options.selection.requested.filter(
+    (feature) => !combinedRequested(chosen).includes(feature),
+  );
+  if (chosen.length === 0) {
     const requested = options.selection.features.filter((feature): feature is OptionalFeatureId =>
       featureCatalog.some((entry) => entry.id === feature),
     );
     parts.push(`--features ${requested.join(",") || "none"}`);
-    for (const name of ratingNames) {
-      const value = options.ratings[name];
-      if (value !== undefined) parts.push(`--${name} ${value}`);
-    }
-    const suggested = new Set(suggestions(options.ratings).map(({ id }) => id));
-    const declined = [...options.declined].filter((id) => {
-      if (!suggested.has(id)) return false;
-      if (isInstruction(id)) return true;
-      return !requested.includes(id);
-    });
-    if (declined.length > 0) {
-      parts.push(`--without ${declined.join(",")}`);
-    }
+  } else if (extra.length > 0) {
+    parts.push(`--features ${extra.join(",")}`);
+  }
+  for (const name of ratingNames) {
+    const value = options.ratings[name];
+    if (value !== undefined) parts.push(`--${name} ${value}`);
+  }
+  const suggested = new Set(suggestions(options.ratings).map(({ id }) => id));
+  const declined = [...options.declined].filter((id) => {
+    if (options.selection.omitted.includes(id as OptionalFeatureId)) return true;
+    if (!suggested.has(id)) return false;
+    if (isInstruction(id)) return true;
+    return !options.selection.requested.includes(id as OptionalFeatureId);
+  });
+  if (declined.length > 0) {
+    parts.push(`--without ${declined.join(",")}`);
   }
   parts.push(`--package-manager ${options.selection.packageManager}`);
   return parts.join(" ");
@@ -579,7 +733,7 @@ function hasSelectedLinter(selected: readonly OptionalFeatureId[]): boolean {
 
 async function confirmSelectionWarnings(
   input: InputReader,
-  selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>,
+  selection: FeatureSelection,
   nonInteractive: boolean,
 ) {
   const warnings = selectionWarnings(selection);

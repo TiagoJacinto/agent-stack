@@ -6,8 +6,12 @@ import {
   featureCatalog,
   type FeatureId,
   type OptionalFeatureId,
+  isPresetName,
+  isStrictnessLevel,
+  strictnessLevels,
   type FeatureSelection,
   type PackageManager,
+  type Preset,
 } from "./catalog.js";
 import {
   addMutationStep,
@@ -19,6 +23,7 @@ import {
   type Reconciliation,
 } from "./merge.js";
 import {
+  controlPlaneExampleTest,
   packageScriptCommand,
   projectChecks,
   projectFiles,
@@ -33,7 +38,7 @@ import {
   type RatingRecord,
 } from "./ratings.js";
 import { missingChecks } from "./scripts.js";
-import { normalizeManifest, sha256, type ManifestV2 } from "./manifest.js";
+import { featureForPath, normalizeManifest, sha256, type ManifestV2 } from "./manifest.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -77,7 +82,7 @@ export async function generateProject(options: GenerateProjectOptions): Promise<
   await mkdir(directory, { recursive: true });
   await writeFiles(directory, files);
 
-  const rating = options.selection.mode === "features" ? options.selection.rating : undefined;
+  const rating = options.selection.rating;
   return {
     directory,
     files: Object.keys(files).sort(),
@@ -93,7 +98,8 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
 
   const projectName = normalizePackageName(basename(directory));
   const installed = await readInstalled(directory);
-  const detected = await detectMergePackageManager(directory);
+  const inspection = await inspectMergePackageManager(directory);
+  const detected = inspection.status === "detected" ? inspection : undefined;
   if (
     options.packageManagerExplicit === true &&
     detected !== undefined &&
@@ -102,6 +108,9 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     throw new Error(
       `This project uses ${detected.packageManager} (from ${detected.source}). Merge does not switch the package manager to ${options.selection.packageManager}.`,
     );
+  }
+  if (options.packageManagerExplicit !== true && inspection.status === "ambiguous") {
+    throw new Error(ambiguousPackageManagerMessage(inspection.sources));
   }
   const packageManager =
     options.packageManagerExplicit === true
@@ -139,13 +148,31 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     requested: [...new Set([...earlier.requested, ...selection.requested])] as OptionalFeatureId[],
     features: [...new Set([...earlier.features, ...selection.features])],
   };
+  const keptFeatures = recorded.features.filter((feature) => {
+    if (removed.includes(feature)) return false;
+    const node = featureCatalog.find(({ id }) => id === feature);
+    return !node?.dependencies.some((dependency) => removed.includes(dependency));
+  });
+  const previousPresets =
+    installed?.manifest.presets ?? installed?.manifest.selection.presets ?? [];
+  const combined = [...new Set([...previousPresets, ...(selection.presets ?? [])])].filter(
+    (name): name is Preset => isPresetName(name),
+  );
+  // Merge adds capabilities. A weaker incoming preset cannot lower the release floor.
+  const level = strictnessLevels.findLast((name) => combined.includes(name));
+  const keptPresets = combined.filter((name) => !isStrictnessLevel(name) || name === level);
+  const keptOmitted = [
+    ...new Set([...(installed?.manifest.selection.omitted ?? []), ...selection.omitted]),
+  ].filter(
+    (id): id is OptionalFeatureId =>
+      featureCatalog.some((feature) => feature.id === id) &&
+      !keptFeatures.some((feature) => feature === id),
+  );
   const whole: FeatureSelection = {
-    ...recorded,
-    features: recorded.features.filter((feature) => {
-      if (removed.includes(feature)) return false;
-      const node = featureCatalog.find(({ id }) => id === feature);
-      return !node?.dependencies.some((dependency) => removed.includes(dependency));
-    }),
+    ...(level === undefined ? recorded : { ...recorded, mode: "preset" as const, preset: level }),
+    presets: keptPresets,
+    features: keptFeatures,
+    omitted: keptOmitted,
   };
   // A project that left Vitest still has its `tests` folder, which the linters
   // continue to check even after the Vitest dependency is removed.
@@ -156,24 +183,26 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
         ? [...whole.features, "vitest"]
         : whole.features,
   };
-  const rating = mergeRatingRecords(
-    installed?.rating,
-    selection.mode === "features" ? selection.rating : undefined,
-    recorded.features,
-  );
+  const rating = mergeRatingRecords(installed?.rating, selection.rating, recorded.features);
   const entries = await readdir(directory);
   const tests = { tests: entries.includes("tests") };
   const scripts = mergedScripts(
     { present: present.scripts, earlier, selection, recorded },
     projectScripts(checkWhole, tests),
   );
-  const files = projectFiles(projectName, selection, {
-    examples: false,
-    whole,
-    scripts,
-    rating,
-    operation: "merge",
-  });
+  const generatedFiles = {
+    ...projectFiles(projectName, selection, {
+      examples: false,
+      whole,
+      scripts,
+      rating,
+      operation: "merge",
+    }),
+    ...(whole.features.includes("control-plane-template") && whole.features.includes("vitest")
+      ? { "tests/index.test.ts": controlPlaneExampleTest() }
+      : {}),
+  };
+  const files = refreshManagedFiles(await remapLegacyReactPaths(directory, generatedFiles), whole);
   const preservedControlPlanePaths = await userOwnedControlPlanePaths(
     directory,
     files,
@@ -188,7 +217,8 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   );
   const stableFiles =
     hasNewFeature ||
-    (selection.mode === "features" && selection.rating !== undefined) ||
+    keptPresets.some((name) => !previousPresets.includes(name)) ||
+    selection.rating !== undefined ||
     installed?.schemaVersion !== 2
       ? mergeFiles
       : Object.fromEntries(
@@ -219,7 +249,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     },
   ];
   const reconciles = {
-    ...reconcileFiles(stableFiles, { keepLineEndings: rating !== undefined }),
+    ...reconcileFiles(stableFiles, { keepLineEndings: rating !== undefined }, installed?.manifest),
     ...userOwnedReactReconciles(stableFiles, whole),
     ...managedControlPlaneReconciles(stableFiles, installed?.manifest),
   };
@@ -282,8 +312,10 @@ const ciWorkflow = ".github/workflows/ci.yml";
 
 function isManagedControlPlanePath(path: string): boolean {
   return (
+    path === "src/app.tsx" ||
     path === "src/App.tsx" ||
     path.startsWith("src/control-plane/") ||
+    path === "src/control-plane/ControlPlaneApp.tsx" ||
     path === "tools/control-plane-smoke.ts" ||
     path === ".agent-stack/control-plane.config.json"
   );
@@ -441,31 +473,52 @@ export interface DetectedMergePackageManager {
   readonly source: string;
 }
 
+export type MergePackageManagerInspection =
+  | ({ readonly status: "detected" } & DetectedMergePackageManager)
+  | { readonly status: "ambiguous"; readonly sources: readonly string[] }
+  | { readonly status: "none" }
+  | { readonly status: "unreadable" };
+
 /**
  * Manifest, then package.json, then lockfiles. Unreadable or invalid paths
- * count as nothing detected; merge reports the real error. Both lockfiles
- * together are ambiguous and count as nothing detected.
+ * stay unreadable so the screen does not claim pnpm. Both lockfiles
+ * together are ambiguous unless a stronger hint already decided.
  */
-export async function detectMergePackageManager(
+export async function inspectMergePackageManager(
   directory: string,
-): Promise<DetectedMergePackageManager | undefined> {
+): Promise<MergePackageManagerInspection> {
   try {
     const resolved = resolve(directory);
     const installed = await readInstalled(resolved);
     if (installed !== undefined) {
       return {
+        status: "detected",
         packageManager: installed.packageManager,
         source: ".agent-stack/manifest.json",
       };
     }
     const fromPackageJson = await readPackageJsonPackageManager(resolved);
     if (fromPackageJson !== undefined) {
-      return { packageManager: fromPackageJson, source: "package.json" };
+      return { status: "detected", packageManager: fromPackageJson, source: "package.json" };
     }
     return await readLockfilePackageManager(resolved);
   } catch {
-    return undefined;
+    return { status: "unreadable" };
   }
+}
+
+export function ambiguousPackageManagerMessage(sources: readonly string[]): string {
+  return (
+    `Both ${sources.join(" and ")} are present, so the package manager is ambiguous. ` +
+    `Pass --package-manager pnpm or --package-manager bun.`
+  );
+}
+
+export function mergePackageManagerLabel(inspection: MergePackageManagerInspection): string {
+  if (inspection.status === "detected") return `auto (${inspection.packageManager})`;
+  if (inspection.status === "ambiguous") return "choose pnpm or bun";
+  if (inspection.status === "unreadable") return "auto";
+  return "auto (pnpm)";
 }
 
 async function readPackageJsonPackageManager(
@@ -483,17 +536,23 @@ async function readPackageJsonPackageManager(
 
 async function readLockfilePackageManager(
   directory: string,
-): Promise<DetectedMergePackageManager | undefined> {
+): Promise<MergePackageManagerInspection> {
   const bunLock = (await fileExists(directory, "bun.lock"))
     ? "bun.lock"
     : (await fileExists(directory, "bun.lockb"))
       ? "bun.lockb"
       : undefined;
   const pnpmLock = (await fileExists(directory, "pnpm-lock.yaml")) ? "pnpm-lock.yaml" : undefined;
-  if (bunLock !== undefined && pnpmLock !== undefined) return undefined;
-  if (bunLock !== undefined) return { packageManager: "bun", source: bunLock };
-  if (pnpmLock !== undefined) return { packageManager: "pnpm", source: pnpmLock };
-  return undefined;
+  if (bunLock !== undefined && pnpmLock !== undefined) {
+    return { status: "ambiguous", sources: [bunLock, pnpmLock] };
+  }
+  if (bunLock !== undefined) {
+    return { status: "detected", packageManager: "bun", source: bunLock };
+  }
+  if (pnpmLock !== undefined) {
+    return { status: "detected", packageManager: "pnpm", source: pnpmLock };
+  }
+  return { status: "none" };
 }
 
 async function fileExists(directory: string, name: string): Promise<boolean> {
@@ -653,16 +712,85 @@ type Reconcile = (existingContent: string | undefined) => Reconciliation;
 function reconcileFiles(
   files: Readonly<Record<string, string>>,
   options: Parameters<typeof reconcileFile>[3],
+  manifest?: ManifestV2,
 ): Readonly<Record<string, Reconcile>> {
   return Object.fromEntries(
     Object.entries(files).map(([path, generated]): [string, Reconcile] => [
       path,
-      (existing) =>
-        existing === undefined
-          ? { content: prepareNewFile(path, generated), changed: true, conflicts: [] }
-          : reconcileFile(path, existing, generated, options),
+      (existing) => {
+        if (existing === undefined) {
+          return { content: prepareNewFile(path, generated), changed: true, conflicts: [] };
+        }
+        const recorded = manifest?.managedFiles[path];
+        if (recorded !== undefined && sha256(existing) === recorded.sha256) {
+          const merged = reconcileFile(path, existing, generated, options);
+          if (merged.conflicts.length === 0) return merged;
+          return {
+            content: prepareNewFile(path, generated),
+            changed: existing !== generated,
+            conflicts: [],
+          };
+        }
+        return reconcileFile(path, existing, generated, options);
+      },
     ]),
   );
+}
+
+/** Keep 3.0.0 PascalCase React filenames so merge does not write a second copy. */
+async function remapLegacyReactPaths(
+  directory: string,
+  files: Readonly<Record<string, string>>,
+): Promise<Readonly<Record<string, string>>> {
+  const legacyApp = await fileExists(directory, "src/App.tsx");
+  const currentApp = await fileExists(directory, "src/app.tsx");
+  const legacyControlPlane = await fileExists(directory, "src/control-plane/ControlPlaneApp.tsx");
+  const keepApp = legacyApp && !currentApp;
+  const keepControlPlane = legacyControlPlane;
+  if (!keepApp && !keepControlPlane) return files;
+  return Object.fromEntries(
+    Object.entries(files).map(([path, content]) => {
+      let nextPath = path;
+      let nextContent = content;
+      if (keepApp && path === "src/app.tsx") nextPath = "src/App.tsx";
+      if (keepControlPlane && path === "src/control-plane/control-plane-app.tsx") {
+        nextPath = "src/control-plane/ControlPlaneApp.tsx";
+      }
+      if (keepApp) {
+        nextContent = nextContent
+          .replaceAll('from "./app"', 'from "./App"')
+          .replaceAll('from "../src/app"', 'from "../src/App"');
+      }
+      if (keepControlPlane) {
+        nextContent = nextContent.replaceAll(
+          "./control-plane/control-plane-app",
+          "./control-plane/ControlPlaneApp",
+        );
+      }
+      return [nextPath, nextContent];
+    }),
+  );
+}
+
+function refreshManagedFiles(
+  files: Readonly<Record<string, string>>,
+  selection: FeatureSelection,
+): Readonly<Record<string, string>> {
+  const manifestContent = files[manifestPath];
+  if (manifestContent === undefined) return files;
+  const manifest = normalizeManifest(parseJsonObject(manifestPath, manifestContent));
+  const managedFiles = Object.fromEntries(
+    Object.entries(files)
+      .filter(([path]) => path !== manifestPath)
+      .map(([path, content]) => [
+        path,
+        { capability: featureForPath(path, selection), sha256: sha256(content) },
+      ]),
+  );
+  return {
+    ...files,
+    [manifestPath]: `${JSON.stringify({ ...manifest, managedFiles }, null, 2)}\n`,
+  };
 }
 
 /** A section that rating records put in a file, as it was and as it should be. */

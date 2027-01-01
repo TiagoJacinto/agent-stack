@@ -5,8 +5,11 @@ import {
   interactiveSelectionState,
   linterFeatures,
   packageManagers,
-  presetSelection,
+  combinedPresetSelection,
+  combinedRequested,
+  parsePresetList,
   presets,
+  strictnessLevels,
   resolveCapabilities,
   type FeatureSelection,
   type OptionalFeatureId,
@@ -30,6 +33,7 @@ export interface CatalogTreeNode extends TreeSelectNode<
   OptionalFeatureId | "core-typescript" | "core-pm"
 > {
   readonly featureId?: OptionalFeatureId;
+  readonly origin?: string;
 }
 
 export function isPackageManager(value: string | undefined): value is PackageManager {
@@ -49,7 +53,10 @@ export function lockReason(
   try {
     const resolution = resolveCapabilities(capabilityGraph, requested);
     const requiredBy = resolution.dependencies[id]?.requiredBy ?? [];
-    if (requiredBy.length > 0) return requiredBy.join(", ");
+    if (requiredBy.length > 0)
+      return requiredBy
+        .map((id) => featureCatalog.find((item) => item.id === id)?.label)
+        .join(", ");
   } catch {
     // Incompatible requested sets still need a lock reason on the row.
   }
@@ -64,7 +71,8 @@ export function catalogTree(
   packageManager: PackageManager,
   ratings: Ratings = {},
   without: readonly SuggestionId[] = [],
-  packageManagerLabel: string = packageManager,
+  _packageManagerLabel: string = packageManager,
+  origins: Readonly<Record<string, string>> = {},
 ): CatalogTreeNode[] {
   const effective = effectiveRequested(requested, ratings, without);
   const resolved = resolvedFeatures(effective, packageManager);
@@ -72,9 +80,11 @@ export function catalogTree(
   const childrenOf = (parent: string | null): CatalogTreeNode[] =>
     featureCatalog
       .filter((feature) => feature.parent === parent)
+      .filter(() => parent === null || resolved.includes(parent as OptionalFeatureId))
       .map((feature) => {
         const locked = state[feature.id]?.locked === true;
         const reason = locked ? lockReason(feature.id, effective) : undefined;
+        const origin = origins[feature.id];
         return {
           value: feature.id,
           featureId: feature.id,
@@ -83,29 +93,12 @@ export function catalogTree(
           locked,
           disabled: locked,
           ...(reason === undefined ? {} : { reason }),
+          ...(origin === undefined ? {} : { origin }),
           children: childrenOf(feature.id),
         };
       });
 
-  return [
-    {
-      value: "core-typescript",
-      label: "TypeScript + Node",
-      checked: true,
-      locked: true,
-      disabled: true,
-      reason: "every project",
-    },
-    {
-      value: "core-pm",
-      label: packageManagerLabel,
-      checked: true,
-      locked: true,
-      disabled: true,
-      reason: "package manager",
-    },
-    ...childrenOf(null),
-  ];
+  return childrenOf(null);
 }
 
 export function toggleRequested(
@@ -166,7 +159,10 @@ export function resolveConfiguratorSelection(options: {
   readonly without: readonly SuggestionId[];
 }): FeatureSelection {
   if (options.preset !== undefined) {
-    return presetSelection(options.preset, options.packageManager);
+    const extra = options.selected.filter(
+      (feature) => !combinedRequested([options.preset!]).includes(feature),
+    );
+    return combinedPresetSelection([options.preset], options.packageManager, extra);
   }
   const requested = effectiveRequested(options.selected, options.ratings, options.without);
   const selection = createFeatureSelection(requested, options.packageManager);
@@ -187,7 +183,7 @@ export function cycleValue<T>(values: readonly T[], current: T, direction: numbe
 }
 
 export function cyclePreset(current: Preset | undefined, direction: number): Preset | undefined {
-  const values: readonly (Preset | undefined)[] = [undefined, ...presets];
+  const values: readonly (Preset | undefined)[] = [undefined, ...strictnessLevels];
   const index = values.indexOf(current);
   const next = (index + direction + values.length) % values.length;
   return values[next];
@@ -291,5 +287,5 @@ function featureForSuggestion(suggestion: Suggestion): OptionalFeatureId | undef
     : undefined;
 }
 
-export { packageManagers, presets, ratingNames };
+export { combinedRequested, packageManagers, parsePresetList, presets, ratingNames };
 export type { OptionalFeatureId, PackageManager, Preset, RatingName, Ratings };

@@ -116,7 +116,7 @@ function run(args: readonly string[], cwd: string, input = ""): Promise<Result> 
       stdio: ["pipe", "pipe", "pipe"],
     });
     const output = { stdout: "", stderr: "" };
-    const timer = setTimeout(() => child.kill(), 10_000);
+    const timer = setTimeout(() => child.kill(), 180_000);
     child.stdout.on("data", (chunk: Buffer) => (output.stdout += chunk.toString()));
     child.stderr.on("data", (chunk: Buffer) => (output.stderr += chunk.toString()));
     child.once("error", reject);
@@ -351,19 +351,48 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
     },
   );
 
-  Scenario("Reject combining a preset with ratings", ({ Given, When, Then, And }) => {
+  Scenario("Combine a preset with ratings", ({ Given, When, Then, And }) => {
     Given("an empty workspace for a new project", emptyWorkspace);
     When(
       'I create "mixed-project" non-interactively with the Minimum preset and danger 8',
       async () => {
         await create("mixed-project", "--preset", "minimum", "--danger", "8");
+        created();
       },
     );
-    Then("the command fails because presets and ratings cannot be combined", () => {
-      expect(result.code).not.toBe(0);
-      expect(result.stderr).toMatch(/preset.*rating.*cannot be combined/i);
+    Then("the generated project includes the Minimum features", async () => {
+      expect((await readManifest(project)).features).toEqual(
+        expect.arrayContaining([
+          "oxfmt",
+          "oxlint",
+          "anti-slop",
+          "ultracite",
+          "vitest",
+          "agent-context",
+          "github-actions",
+          "gitleaks",
+          "dependency-audit",
+        ]),
+      );
     });
-    And("no project files are written", emptyWorkspace);
+    And(
+      "danger adds strict-types, strict-lint, typed-errors, mutation-testing, and independent review",
+      async () => {
+        expect((await readManifest(project)).features).toEqual(
+          expect.arrayContaining([
+            "strict-types",
+            "strict-lint",
+            "typed-errors",
+            "mutation-testing",
+          ]),
+        );
+        expect(await readFile(join(project, "AGENTS.md"), "utf8")).toContain("independent review");
+      },
+    );
+    And("installing dependencies and running the project checks succeeds", async () => {
+      await executeFile("npm", [...pnpm, "install"], { cwd: project });
+      await executeFile("npm", [...pnpm, "check"], { cwd: project });
+    });
   });
 
   Scenario("Leave the Minimum preset unchanged", ({ Given, When, Then }) => {

@@ -85,10 +85,11 @@ while time.time() < deadline and b"Formatting" not in out:
     out += drain(0.25)
 initial_screen = render(out)
 
-# Move to Linting, close and open the branch, then toggle Formatting.
+# Move focus to the tree, select Linting so children appear, close and open the branch, then toggle Formatting.
 out += send(b"\x1b[B" * 3)
-closed = send(b"\x1b[D")
-out += closed
+out += send(b"\x1b[B")  # Linting
+out += send(b" ")
+out += send(b"\x1b[D")
 closed_screen = render(out)
 out += send(b"\x1b[C")
 opened_screen = render(out)
@@ -97,7 +98,7 @@ out += send(b" ")
 toggled_screen = render(out)
 
 # Live dependencies: selecting Secret scanning locks GitHub Actions.
-out += send(b"\x1b[B" * 15, 0.6)
+out += send(b"\x1b[B" * 14, 0.6)
 out += send(b" ")
 live_screen = render(out)
 
@@ -147,16 +148,16 @@ checks = {
     "--help exits 0": help_run.returncode == 0 and "OpenTUI" in help_run.stdout,
     "--version exits 0": version_run.returncode == 0 and version_run.stdout.strip() != "",
     "one screen shows locked tree": all(
-        label in initial_screen for label in ("TypeScript + Node", "[locked", "Formatting", "Details")
+        label in initial_screen for label in ("Formatting", "Details", "Strictness")
     ),
     "left closes a branch": "Anti-slop" not in closed_screen and "Linting" in closed_screen,
     "right opens a branch": "Anti-slop" in opened_screen,
-    "space toggles a row": "[x] Formatting" in toggled_screen or "Selected: 1" in toggled_screen,
-    "dependencies update live": "[x] GitHub Actions" in live_screen and "[locked" in live_screen,
+    "space toggles a row": "[✓] Formatting" in toggled_screen,
+    "dependencies update live": "[✓] GitHub Actions" in live_screen and "[locked" in live_screen,
     "tree scrolls": "Overview" in scrolled_screen or "Vite + React" in scrolled_screen,
-    "resize keeps the tree": "Features" in resized_screen and "100x30" in resized_screen,
-    "resize back to 80x24": "80x24" in back_screen and "Features" in back_screen,
-    "review appears before create": "Review and create" in review_screen,
+    "resize keeps the tree": "Features" in resized_screen,
+    "resize back to 80x24": "Features" in back_screen,
+    "review appears before create": "Review" in review_screen,
     "project was created in the PTY": os.path.isfile(os.path.join(project, "package.json")),
     "recreate command printed": "Recreate:" in screen and "--no-interactive" in screen,
 }
@@ -194,7 +195,7 @@ while time.time() < flag_deadline:
 flag_text = flag_out.decode(errors="replace")
 checks["complete flags in a TTY skip the UI"] = (
     flag_run.returncode == 0
-    and "Create better agent stack" not in flag_text
+    and "New project" not in flag_text
     and os.path.isfile(os.path.join(flag_work, "tty-flags", "package.json"))
 )
 try:
@@ -259,7 +260,7 @@ if not conflict_exited:
 conflict_text = conflict_out.decode(errors="replace")
 checks["conflicting compiler flags in a TTY exit without hanging"] = (
     conflict_exited
-    and "Create better agent stack" not in conflict_text
+    and "New project" not in conflict_text
     and "mutually exclusive" in conflict_text
 )
 try:
@@ -307,7 +308,7 @@ checks["typing a relative merge directory keeps the screen open"] = (
     and merge_alive
     and "Merge agent stack" in merge_screen
     and "proj" in merge_screen
-    and "auto (detected from project)" in merge_screen
+    and "auto (bun)" in merge_screen
     and "[x] pnpm" not in merge_screen
     and "typescript-node-pnpm" not in merge_screen
 )

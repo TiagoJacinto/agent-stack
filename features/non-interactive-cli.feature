@@ -72,7 +72,8 @@ Feature: Configure an agent stack project without prompts
       | --name example-project                                                | a preset or explicit feature selection is required   |
       | --name example-project --features unknown                            | the feature is unknown                               |
       | --name example-project --features none --package-manager npm          | the package manager is unsupported                   |
-      | --name example-project --preset minimum --features vitest             | presets and individual selections cannot be combined |
+      | --name example-project --preset low,high                              | two strictness levels cannot be combined             |
+      | --name example-project --preset medium,nonsense                       | the preset is unknown                                |
       | --name example-project --features react-compiler-babel,react-compiler-oxc | React Compiler integrations are mutually exclusive |
       | --name example-project --features ultracite,anti-slop-effect          | the selected combination is unsupported              |
 
@@ -101,13 +102,9 @@ Feature: Configure an agent stack project without prompts
     And unselected optional features are absent
     And installing dependencies and running the project checks succeeds
 
-  Scenario Outline: Reject combining a preset with explicit features
+  Scenario: Combine a preset with an extra feature
     Given an empty workspace for a new project
-    When I run agent-stack with "<arguments>" without --no-interactive
-    Then the command fails without asking questions
-    And the error explains "<problem>"
-    And the command does not generate a project
-
-    Examples:
-      | arguments                                                    | problem                                    |
-      | --name flagged-project --preset minimum --features vitest    | --preset and --features cannot be combined |
+    When I run agent-stack with "--name flagged-project --preset medium --features typed-errors" without --no-interactive
+    Then the command succeeds without asking questions
+    And the generated project includes Medium and typed errors
+    And installing dependencies and running the project checks succeeds

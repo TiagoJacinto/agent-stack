@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,8 +52,29 @@ describe("control-plane template", () => {
     });
     expect(
       JSON.parse(await readFile(join(directory, ".agent-stack/manifest.json"), "utf8"))
-        .managedFiles["src/control-plane/ControlPlaneApp.tsx"],
+        .managedFiles["src/control-plane/control-plane-app.tsx"],
     ).toMatchObject({ capability: "control-plane-template" });
+  });
+
+  it("retains overview data and invalid saved values for diagnosis", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-control-plane-"));
+    temporaryDirectories.push(workspace);
+    const directory = join(workspace, "project");
+    await generateProject({
+      targetDirectory: directory,
+      selection: createFeatureSelection(["control-plane-template", "control-plane-configuration"]),
+    });
+    await writeFile(
+      join(directory, ".agent-stack/control-plane.config.json"),
+      JSON.stringify({ logLevel: "invalid", pollIntervalMs: 42, extra: true }),
+    );
+    const module = join(directory, "src/control-plane/adapters/reference.ts");
+    const script = `import {referenceOverview,readConfiguration} from ${JSON.stringify(module)}; const input={status:"healthy",message:"ready",observedAt:"today",data:{count:2}}; console.log(JSON.stringify({ overview:referenceOverview([input]).data, config:await readConfiguration(${JSON.stringify(directory)})}));`;
+    const { stdout } = await promisify(execFile)("bun", ["-e", script]);
+    expect(JSON.parse(stdout)).toEqual({
+      overview: [{ status: "healthy", message: "ready", observedAt: "today", data: { count: 2 } }],
+      config: { logLevel: "invalid", pollIntervalMs: 42, extra: true },
+    });
   });
 
   it("is byte-idempotent when the same resolved selection is merged again", async () => {
@@ -85,7 +108,7 @@ describe("control-plane template", () => {
     const main = "export const userMain = true;\n";
     const app = "export function App() { return <p>user-owned</p>; }\n";
     await writeFile(join(directory, "src/main.tsx"), main);
-    await writeFile(join(directory, "src/App.tsx"), app);
+    await writeFile(join(directory, "src/app.tsx"), app);
 
     await mergeProject({
       targetDirectory: directory,
@@ -93,10 +116,10 @@ describe("control-plane template", () => {
     });
 
     expect(await readFile(join(directory, "src/main.tsx"), "utf8")).toBe(main);
-    expect(await readFile(join(directory, "src/App.tsx"), "utf8")).toBe(app);
+    expect(await readFile(join(directory, "src/app.tsx"), "utf8")).toBe(app);
     expect(
       JSON.parse(await readFile(join(directory, ".agent-stack/manifest.json"), "utf8"))
-        .managedFiles["src/App.tsx"].capability,
+        .managedFiles["src/app.tsx"].capability,
     ).toBe("core");
   });
 
@@ -114,8 +137,8 @@ describe("control-plane template", () => {
       selection: createFeatureSelection(["control-plane-template"]),
     });
 
-    expect(await readFile(join(directory, "src/App.tsx"), "utf8")).toContain(
-      'import { ControlPlaneApp } from "./control-plane/ControlPlaneApp";',
+    expect(await readFile(join(directory, "src/app.tsx"), "utf8")).toContain(
+      'import { ControlPlaneApp } from "./control-plane/control-plane-app";',
     );
   });
 
@@ -128,7 +151,7 @@ describe("control-plane template", () => {
       targetDirectory: directory,
       selection: createFeatureSelection(["control-plane-template"]),
     });
-    const managedPath = join(directory, "src/control-plane/ControlPlaneApp.tsx");
+    const managedPath = join(directory, "src/control-plane/control-plane-app.tsx");
     await writeFile(managedPath, `${await readFile(managedPath, "utf8")}\n// user edit\n`);
     const before = await snapshot(directory);
 
@@ -140,7 +163,7 @@ describe("control-plane template", () => {
     ).rejects.toMatchObject({
       name: "MergeConflictError",
       conflicts: [
-        "src/control-plane/ControlPlaneApp.tsx: managed control-plane file changed since last generation",
+        "src/control-plane/control-plane-app.tsx: managed control-plane file changed since last generation",
       ],
     } satisfies Partial<MergeConflictError>);
     expect(await snapshot(directory)).toEqual(before);

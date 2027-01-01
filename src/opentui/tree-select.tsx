@@ -18,6 +18,7 @@ export interface TreeSelectNode<T = string> {
   checked?: boolean;
   locked?: boolean;
   reason?: string;
+  origin?: string;
 }
 
 export interface TreeSelectProps<T = string> {
@@ -32,6 +33,11 @@ export interface TreeSelectProps<T = string> {
   focused?: boolean;
   height?: number;
   width?: number;
+  cursor?: number;
+  expanded?: Set<string>;
+  onExpanded?: (expanded: Set<string>) => void;
+  onCursorIndex?: (index: number) => void;
+  windowed?: boolean;
 }
 
 interface FlatNode<T> {
@@ -100,19 +106,35 @@ export const TreeSelect = <T = string>({
   focused = true,
   height,
   width,
+  cursor: controlledCursor,
+  expanded: controlledExpanded,
+  onExpanded,
+  onCursorIndex,
+  windowed = true,
 }: TreeSelectProps<T>) => {
   const theme = useTheme();
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [cursor, setCursor] = useState(0);
+  const [internalExpanded, setInternalExpanded] = useState<Set<string>>(new Set());
+  const [internalCursor, setInternalCursor] = useState(0);
   const [internalValue, setInternalValue] = useState<T | undefined>();
+  const expanded = controlledExpanded ?? internalExpanded;
+  const cursor = controlledCursor ?? internalCursor;
+  const setCursor = (update: number | ((current: number) => number)): void => {
+    const next = typeof update === "function" ? update(cursor) : update;
+    if (controlledCursor === undefined) setInternalCursor(next);
+    onCursorIndex?.(next);
+  };
+  const setExpanded = (update: Set<string> | ((current: Set<string>) => Set<string>)): void => {
+    const next = typeof update === "function" ? update(expanded) : update;
+    if (controlledExpanded === undefined) setInternalExpanded(next);
+    onExpanded?.(next);
+  };
 
   const selected = controlledValue ?? internalValue;
   const flat = flattenTree(nodes, 0, expanded, "", expandedByDefault);
-  const visibleCount = height ?? flat.length;
-  const first = Math.max(
-    0,
-    Math.min(cursor - visibleCount + 1, Math.max(0, flat.length - visibleCount)),
-  );
+  const visibleCount = windowed ? (height ?? flat.length) : flat.length;
+  const first = windowed
+    ? Math.max(0, Math.min(cursor - visibleCount + 1, Math.max(0, flat.length - visibleCount)))
+    : 0;
   const window = flat.slice(first, first + visibleCount);
 
   useEffect(() => {
@@ -186,18 +208,31 @@ export const TreeSelect = <T = string>({
             (expandedByDefault && !expanded.has(`${item.path}:collapsed`)));
         const prefix = "  ".repeat(item.depth);
         const branch = item.hasChildren ? (isExpanded ? "▼ " : "▶ ") : "  ";
-        const mark = item.node.checked ? "[x]" : "[ ]";
-        const lock = item.node.locked
-          ? ` [locked${item.node.reason ? `: ${item.node.reason}` : ""}]`
-          : "";
+        const mark = item.node.checked ? "[✓]" : "[ ]";
+        const reasons = item.node.reason?.split(", ") ?? [];
+        const lockText = (reason: string): string =>
+          item.node.locked ? ` [locked${reason ? `: ${reason}` : ""}]` : "";
+        const fullLock = lockText(item.node.reason ?? "");
+        const origin = item.node.origin === undefined ? "" : `  ${item.node.origin}`;
         const color = getNodeColor(
           item.node.disabled || item.node.locked,
           isCursor,
           isSelected,
           theme,
         );
+        const name = `${focused && isCursor ? "›" : " "} ${prefix}${branch}${mark} ${item.node.label}`;
+        const lock =
+          width !== undefined &&
+          name.length + origin.length + fullLock.length > width &&
+          reasons.length > 1
+            ? lockText(`${reasons[0]} and ${reasons.length - 1} more`)
+            : fullLock;
+        const originColumn = Math.max(
+          name.length,
+          Math.min((width ?? 48) - 20, (width ?? 48) - origin.length - lock.length),
+        );
         const content = truncateRow(
-          `${isCursor ? ">" : " "} ${prefix}${branch}${mark} ${item.node.label}${lock}`,
+          `${origin ? name.padEnd(originColumn) : name}${origin}${lock}`,
           width,
         );
         return (

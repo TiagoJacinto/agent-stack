@@ -16,7 +16,15 @@ export type {
   CapabilitySelectionState,
 } from "./capability-graph.js";
 
-export const presets = ["minimum", "low", "medium", "high", "maximum"] as const;
+export const strictnessLevels = ["minimum", "low", "medium", "high", "maximum"] as const;
+
+export type StrictnessLevel = (typeof strictnessLevels)[number];
+
+export const includePresets = ["web-app", "control-plane", "ui-kit", "browser-tests"] as const;
+
+export type IncludePreset = (typeof includePresets)[number];
+
+export const presets = [...strictnessLevels, ...includePresets] as const;
 
 export type Preset = (typeof presets)[number];
 
@@ -311,8 +319,12 @@ export type LinterFeatureId = (typeof linterFeatures)[number];
 
 export interface PresetFeatureSelection {
   readonly mode: "preset";
-  readonly preset: Preset;
+  /** The strictness level, when one was chosen. */
+  readonly preset?: StrictnessLevel | undefined;
+  readonly presets: readonly Preset[];
   readonly packageManager: PackageManager;
+  /** Present only when the project was rated. */
+  readonly rating?: RatingRecord | undefined;
   readonly requested: readonly OptionalFeatureId[];
   readonly features: readonly FeatureId[];
   readonly omitted: readonly OptionalFeatureId[];
@@ -320,6 +332,7 @@ export interface PresetFeatureSelection {
 
 export interface CustomFeatureSelection {
   readonly mode: "features";
+  readonly presets?: readonly Preset[] | undefined;
   readonly packageManager: PackageManager;
   /** Present only when the project was rated. */
   readonly rating?: RatingRecord | undefined;
@@ -350,15 +363,45 @@ const minimumFeatures: readonly OptionalFeatureId[] = [
   "dependency-audit",
 ];
 
-const lowFeatures: readonly OptionalFeatureId[] = [...minimumFeatures];
+const lowFeatures: readonly OptionalFeatureId[] = [...minimumFeatures, "strict-types"];
+
+const mediumFeatures: readonly OptionalFeatureId[] = [...lowFeatures, "strict-lint"];
 
 const highFeatures: readonly OptionalFeatureId[] = [
-  ...lowFeatures,
+  ...mediumFeatures,
+  "typed-errors",
   "property-testing",
   "mutation-testing",
 ];
 
-const shippingGatesByPreset: Readonly<Record<Preset, readonly ShippingGate[]>> = {
+const maximumFeatures: readonly OptionalFeatureId[] = [...highFeatures, "state-machine-testing"];
+
+const includeFeatures: Readonly<Record<IncludePreset, readonly OptionalFeatureId[]>> = {
+  "web-app": ["vite-react"],
+  "control-plane": [
+    "vite-react",
+    "control-plane-template",
+    "control-plane-overview",
+    "control-plane-health",
+    "control-plane-configuration",
+    "control-plane-operations",
+    "control-plane-diagnostics",
+    "control-plane-self-test",
+  ],
+  "ui-kit": ["vite-react", "tailwind", "radix-ui", "shadcn-ui"],
+  "browser-tests": ["playwright", "testing-library", "axe-checks"],
+};
+
+const featuresByPreset: Readonly<Record<Preset, readonly OptionalFeatureId[]>> = {
+  minimum: minimumFeatures,
+  low: lowFeatures,
+  medium: mediumFeatures,
+  high: highFeatures,
+  maximum: maximumFeatures,
+  ...includeFeatures,
+};
+
+const shippingGatesByPreset: Readonly<Record<StrictnessLevel, readonly ShippingGate[]>> = {
   minimum: [
     "successful build",
     "formatting and linting",
@@ -448,45 +491,105 @@ export const minimumSelection: PresetFeatureSelection = makePresetSelection(
 
 export const lowSelection: PresetFeatureSelection = makePresetSelection("low", lowFeatures);
 
-export const mediumSelection: PresetFeatureSelection = makePresetSelection("medium", lowFeatures);
+export const mediumSelection: PresetFeatureSelection = makePresetSelection(
+  "medium",
+  mediumFeatures,
+);
 
 export const highSelection: PresetFeatureSelection = makePresetSelection("high", highFeatures);
 
 export const maximumSelection: PresetFeatureSelection = makePresetSelection(
   "maximum",
-  highFeatures,
+  maximumFeatures,
 );
+
+export function isStrictnessLevel(value: string): value is StrictnessLevel {
+  return (strictnessLevels as readonly string[]).includes(value);
+}
+
+export function isPresetName(value: string): value is Preset {
+  return (presets as readonly string[]).includes(value);
+}
+
+export function parsePresetList(value: string): readonly Preset[] {
+  const names = [
+    ...new Set(
+      value
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0),
+    ),
+  ];
+  if (names.length === 0) {
+    throw new Error(`Unknown preset "${value}". Available presets: ${presets.join(", ")}.`);
+  }
+  const unknown = names.find((name) => !isPresetName(name));
+  if (unknown !== undefined) {
+    throw new Error(`Unknown preset "${unknown}". Available presets: ${presets.join(", ")}.`);
+  }
+  const levels = names.filter(isStrictnessLevel);
+  if (levels.length > 1) {
+    throw new Error(
+      `Two strictness levels cannot be combined: ${levels.join(", ")}. Pick one of ${strictnessLevels.join(", ")}.`,
+    );
+  }
+  return names as Preset[];
+}
+
+export function presetFeatures(preset: Preset): readonly OptionalFeatureId[] {
+  return featuresByPreset[preset];
+}
+
+export function combinedRequested(
+  chosen: readonly Preset[],
+  extra: readonly OptionalFeatureId[] = [],
+  omitted: readonly OptionalFeatureId[] = [],
+): readonly OptionalFeatureId[] {
+  const omittedSet = new Set<string>(omitted);
+  return unique([...chosen.flatMap((preset) => featuresByPreset[preset]), ...extra]).filter(
+    (feature) => !omittedSet.has(feature),
+  );
+}
 
 export function presetSelection(
   preset: Preset,
   packageManager: PackageManager = "pnpm",
 ): PresetFeatureSelection {
-  switch (preset) {
-    case "minimum":
-      return packageManager === "pnpm"
-        ? minimumSelection
-        : makePresetSelection("minimum", minimumFeatures, packageManager);
-    case "low":
-      return makePresetSelection("low", lowFeatures, packageManager);
-    case "medium":
-      return makePresetSelection("medium", lowFeatures, packageManager);
-    case "high":
-      return makePresetSelection("high", highFeatures, packageManager);
-    case "maximum":
-      return makePresetSelection("maximum", highFeatures, packageManager);
-    default:
-      throw new Error(`Unknown preset: ${preset}`);
+  return combinedPresetSelection([preset], packageManager);
+}
+
+export function combinedPresetSelection(
+  chosen: readonly Preset[],
+  packageManager: PackageManager = "pnpm",
+  extra: readonly OptionalFeatureId[] = [],
+  omitted: readonly OptionalFeatureId[] = [],
+): PresetFeatureSelection {
+  if (chosen.length === 1 && extra.length === 0 && omitted.length === 0) {
+    const only = chosen[0]!;
+    if (only === "minimum" && packageManager === "pnpm") return minimumSelection;
   }
+  const requested = combinedRequested(chosen, extra, omitted);
+  const level = chosen.find(isStrictnessLevel);
+  return {
+    mode: "preset",
+    ...(level === undefined ? {} : { preset: level }),
+    presets: chosen,
+    packageManager,
+    requested,
+    features: resolveFeatures(requested, packageManager),
+    omitted: unique([...omitted]),
+  };
 }
 
 function makePresetSelection(
-  preset: Preset,
+  preset: StrictnessLevel,
   requested: readonly OptionalFeatureId[],
   packageManager: PackageManager = "pnpm",
 ): PresetFeatureSelection {
   return {
     mode: "preset",
     preset,
+    presets: [preset],
     packageManager,
     requested,
     features: resolveFeatures(requested, packageManager),
@@ -495,7 +598,9 @@ function makePresetSelection(
 }
 
 export function shippingGates(selection: FeatureSelection): readonly ShippingGate[] {
-  return selection.mode === "preset" ? shippingGatesByPreset[selection.preset] : [];
+  const level =
+    selection.mode === "preset" ? selection.preset : selection.presets?.find(isStrictnessLevel);
+  return level === undefined ? [] : shippingGatesByPreset[level];
 }
 
 export function createFeatureSelection(
@@ -515,12 +620,33 @@ export function omitFeatures(
   selection: FeatureSelection,
   omitted: readonly OptionalFeatureId[],
 ): FeatureSelection {
-  const omittedSet = new Set<string>([...selection.omitted, ...omitted]);
+  const omittedSet = unique([...selection.omitted, ...omitted]);
+  const requested = selection.requested.filter((feature) => !omittedSet.includes(feature));
   return {
     ...selection,
-    features: selection.features.filter((feature) => !omittedSet.has(feature)),
-    omitted: [...omittedSet] as OptionalFeatureId[],
+    requested,
+    features: resolveFeatures(requested, selection.packageManager).filter(
+      (feature) => !omittedSet.includes(feature as OptionalFeatureId),
+    ),
+    omitted: omittedSet,
   };
+}
+
+/** Refuse a removal that dependency resolution would put back. */
+export function refuseRequiredRemovals(selection: FeatureSelection): void {
+  const blocked = selection.omitted.filter((id) => selection.features.includes(id));
+  if (blocked.length === 0) return;
+  let requiredBy: Readonly<Record<string, { readonly requiredBy: readonly string[] }>> = {};
+  try {
+    requiredBy = resolveCapabilities(capabilityGraph, selection.requested).dependencies;
+  } catch {
+    requiredBy = {};
+  }
+  const details = blocked.map((id) => {
+    const needed = requiredBy[id]?.requiredBy ?? [];
+    return needed.length > 0 ? `${id} (needed by ${needed.join(", ")})` : id;
+  });
+  throw new Error(`Cannot remove ${details.join("; ")}.`);
 }
 
 export function selectionWarnings(selection: FeatureSelection): readonly SelectionWarning[] {

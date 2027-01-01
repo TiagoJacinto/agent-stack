@@ -30,17 +30,15 @@ const text = (value: TemplateStringsArray, ...values: readonly unknown[]): strin
 export function controlPlaneFiles(selection: FeatureSelection): Readonly<Record<string, string>> {
   if (!has(selection, "control-plane-template")) return {};
   const files: Record<string, string> = {
-    "src/App.tsx": text`
-      import { ControlPlaneApp } from "./control-plane/ControlPlaneApp";
+    "src/app.tsx": text`
+      import { ControlPlaneApp } from "./control-plane/control-plane-app";
 
-      export function App() {
-        return <ControlPlaneApp />;
-      }
+      export const App = () => <ControlPlaneApp />;
     `,
     "src/control-plane/contracts.ts": contractsFile(),
     "src/control-plane/adapters/reference.ts": referenceFile(),
     "src/control-plane/route-registry.ts": routeRegistryFile(selection),
-    "src/control-plane/ControlPlaneApp.tsx": controlPlaneAppFile(),
+    "src/control-plane/control-plane-app.tsx": controlPlaneAppFile(),
     "src/control-plane/commands.ts": commandsFile(),
     "tools/control-plane-smoke.ts": smokeFile(),
   };
@@ -78,16 +76,19 @@ export function controlPlaneDependencies(
     dependencies.clsx = "^2.1.1";
     dependencies["tailwind-merge"] = "^3.3.0";
   }
-  if (has(selection, "testing-library") && has(selection, "control-plane-template")) {
+  if (has(selection, "testing-library") && has(selection, "vite-react")) {
     dependencies.vitest = "^4.1.0";
     dependencies["@testing-library/jest-dom"] = "^6.6.3";
     dependencies["@testing-library/react"] = "^16.3.0";
     dependencies["@testing-library/user-event"] = "^14.6.1";
     dependencies.jsdom = "^26.1.0";
+    dependencies["@types/react"] = "^19.0.0";
+    dependencies["@types/react-dom"] = "^19.0.0";
   }
-  if (has(selection, "axe-checks") && has(selection, "control-plane-template")) {
+  if (has(selection, "axe-checks") && has(selection, "vite-react")) {
     dependencies["axe-core"] = "^4.10.2";
     dependencies["vitest-axe"] = "^0.1.0";
+    dependencies.jsdom = "^26.1.0";
   }
   if (has(selection, "playwright")) dependencies["@playwright/test"] = "^1.52.0";
   if (has(selection, "control-plane-template")) dependencies.tsx = "^4.20.3";
@@ -113,34 +114,35 @@ export function controlPlaneTestFiles(
   selection: FeatureSelection,
 ): Readonly<Record<string, string>> {
   const files: Record<string, string> = {};
-  if (has(selection, "testing-library") && has(selection, "control-plane-template")) {
+  if (has(selection, "testing-library") && has(selection, "vite-react")) {
     files["tests/component.test.tsx"] = text`
       // @vitest-environment jsdom
       import { render, screen } from "@testing-library/react";
       import { describe, expect, it } from "vitest";
 
-      import { App } from "../src/App";
+      import { App } from "../src/app";
 
       describe("generated component", () => {
-        it("renders the control-plane landmark", () => {
+        it("renders the starter landmark", () => {
           render(<App />);
-          expect(screen.getByRole("banner")).toBeTruthy();
+          expect(screen.getByRole(${has(selection, "control-plane-template") ? '"banner"' : '"main"'})).toBeTruthy();
         });
       });
     `;
   }
-  if (has(selection, "axe-checks")) {
+  if (has(selection, "axe-checks") && has(selection, "vite-react")) {
     files["tests/a11y.test.tsx"] = text`
       // @vitest-environment jsdom
       import { render } from "@testing-library/react";
       import { expect, it } from "vitest";
       import { axe } from "vitest-axe";
 
-      import { App } from "../src/App";
+      import { App } from "../src/app";
 
       it("has no obvious accessibility violations", async () => {
         const { container } = render(<App />);
-        expect((await axe(container)).violations).toHaveLength(0);
+        const results = await axe(container);
+        expect(results.violations).toHaveLength(0);
       });
     `;
   }
@@ -184,7 +186,8 @@ export function controlPlaneTailwindFiles(
     ...(has(selection, "shadcn-ui")
       ? {
           "src/lib/utils.ts": text`
-            import { clsx, type ClassValue } from "clsx";
+            import { clsx } from "clsx";
+            import type { ClassValue } from "clsx";
             import { twMerge } from "tailwind-merge";
 
             export const cn = (...inputs: ClassValue[]): string => twMerge(clsx(inputs));
@@ -207,11 +210,15 @@ export type RouteId =
   | "operations"
   | "diagnostics"
   | "self-test";
+export type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
+export interface JsonObject {
+  readonly [key: string]: JsonValue;
+}
 export interface StatusResult {
-  readonly status: Status;
-  readonly observedAt: string;
+  readonly data?: JsonValue;
   readonly message: string;
-  readonly data?: unknown;
+  readonly observedAt: string;
+  readonly status: Status;
 }
 export interface RouteDefinition {
   readonly id: RouteId;
@@ -222,11 +229,11 @@ export interface RouteDefinition {
 export interface ControlPlaneConfig {
   readonly logLevel: "debug" | "info" | "warn" | "error";
   readonly pollIntervalMs: number;
-  readonly [key: string]: unknown;
+  readonly [key: string]: JsonValue;
 }
 export interface ConfigurationValidation {
-  readonly valid: boolean;
   readonly errors: Readonly<Record<string, string>>;
+  readonly valid: boolean;
   readonly value?: ControlPlaneConfig;
 }
 export type OperationAction = "refresh" | "rebuild";
@@ -240,15 +247,15 @@ export interface OperationResult extends StatusResult {
 }
 export interface DiagnosticRecord {
   readonly name: string;
-  readonly status: Status;
-  readonly value: unknown;
   readonly redacted: boolean;
+  readonly status: Status;
+  readonly value: JsonValue;
 }
 export interface SelfTestResult extends StatusResult {
   readonly checks: readonly {
+    readonly message: string;
     readonly name: string;
     readonly passed: boolean;
-    readonly message: string;
   }[];
 }
   `;
@@ -256,152 +263,239 @@ export interface SelfTestResult extends StatusResult {
 
 function referenceFile(): string {
   return text`
-import {
-  observedAt,
-  type ConfigurationValidation,
-  type ControlPlaneConfig,
-  type DiagnosticRecord,
-  type OperationRequest,
-  type OperationResult,
-  type SelfTestResult,
-  type Status,
-  type StatusResult,
+import type {
+  ConfigurationValidation,
+  ControlPlaneConfig,
+  DiagnosticRecord,
+  JsonObject,
+  JsonValue,
+  OperationRequest,
+  OperationResult,
+  SelfTestResult,
+  Status,
+  StatusResult,
 } from "../contracts.js";
 
+import { observedAt } from "../contracts.js";
+
 export const defaultConfig: ControlPlaneConfig = { logLevel: "info", pollIntervalMs: 5000 };
+
+const isJsonObject = (value: JsonValue): value is JsonObject =>
+  value !== null && !Array.isArray(value) && value === Object(value);
+
+const readField = (object: JsonObject, key: string): JsonValue | undefined => object[key];
+
+const decodeJson = (value: JsonValue): JsonValue => {
+  if (value === null || value === true || value === false) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => decodeJson(entry));
+  }
+  if (isJsonObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, decodeJson(entry)]),
+    );
+  }
+  return value;
+};
+
+// SAFETY: JSON.parse returns JSON values, which JsonValue describes.
+const parseJsonText = JSON.parse as (text: string) => JsonValue;
+
+export const parseJson = (text: string): JsonValue => decodeJson(parseJsonText(text));
+
 export const referenceHealth = (): StatusResult => ({
-  status: "healthy",
-  observedAt,
-  message: "Reference application is live and ready.",
   data: { application: "healthy", dependency: "healthy" },
+  message: "Reference application is live and ready.",
+  observedAt,
+  status: "healthy",
 });
-export const aggregateStatus = (results: readonly StatusResult[]): Status =>
-  results.length === 0
-    ? "unknown"
-    : results.every(({ status }) => status === "unavailable")
-      ? "unavailable"
-      : results.some(({ status }) => status === "degraded")
-        ? "degraded"
-        : results.every(({ status }) => status === "healthy")
-          ? "healthy"
-          : "unknown";
+
+export const aggregateStatus = (results: readonly StatusResult[]): Status => {
+  if (results.length === 0) {
+    return "unknown";
+  }
+  if (results.every(({ status }) => status === "unavailable")) {
+    return "unavailable";
+  }
+  if (results.some(({ status }) => status === "degraded")) {
+    return "degraded";
+  }
+  if (results.every(({ status }) => status === "healthy")) {
+    return "healthy";
+  }
+  return "unknown";
+};
+
+const isStatusResult = (route: string | StatusResult): route is StatusResult =>
+  route === Object(route);
+
+const asStatusResult = (route: string | StatusResult): StatusResult =>
+  isStatusResult(route) ? route : referenceHealth();
+
 export const referenceOverview = (
   selectedRoutes: readonly (string | StatusResult)[] = [],
 ): StatusResult => {
-  const results = selectedRoutes.map((route) =>
-    typeof route === "string" ? referenceHealth() : route,
-  );
+  const results = selectedRoutes.map((route) => asStatusResult(route));
   return {
-    status: aggregateStatus(results),
-    observedAt,
-    message: "Selected control-plane routes",
     data: selectedRoutes.map((route) =>
-      typeof route === "string" ? { route, status: "healthy" } : route,
+      isStatusResult(route) ? { ...route } : { route, status: "healthy" },
     ),
+    message: "Selected control-plane routes",
+    observedAt,
+    status: aggregateStatus(results),
   };
 };
-export const validateConfiguration = (input: unknown): ConfigurationValidation => {
-  if (typeof input !== "object" || input === null || Array.isArray(input))
-    return { valid: false, errors: { configuration: "Configuration must be a JSON object." } };
-  const value = input as Record<string, unknown>;
-  const errors: Record<string, string> = {};
-  if (!(["debug", "info", "warn", "error"] as readonly unknown[]).includes(value.logLevel))
-    errors.logLevel = "Must be debug, info, warn, or error.";
-  if (
-    typeof value.pollIntervalMs !== "number" ||
-    !Number.isInteger(value.pollIntervalMs) ||
-    value.pollIntervalMs < 1000 ||
-    value.pollIntervalMs > 60000
-  )
-    errors.pollIntervalMs = "Must be an integer from 1000 to 60000.";
-  return Object.keys(errors).length > 0
-    ? { valid: false, errors }
-    : { valid: true, errors: {}, value: value as ControlPlaneConfig };
+
+const isLogLevel = (value: JsonValue | undefined): value is ControlPlaneConfig["logLevel"] =>
+  value === "debug" || value === "info" || value === "warn" || value === "error";
+
+const asPollInterval = (value: JsonValue | undefined): number | undefined => {
+  if (value === undefined || value === null || Array.isArray(value) || isJsonObject(value)) {
+    return undefined;
+  }
+  const numeric = Number(value);
+  if (numeric !== value) {
+    return undefined;
+  }
+  return Number.isInteger(numeric) && numeric >= 1000 && numeric <= 60_000 ? numeric : undefined;
 };
+
+export const validateConfiguration = (input: JsonValue): ConfigurationValidation => {
+  if (!isJsonObject(input)) {
+    return { errors: { configuration: "Configuration must be a JSON object." }, valid: false };
+  }
+  const errors: Record<string, string> = {};
+  const logLevel = readField(input, "logLevel");
+  if (!isLogLevel(logLevel)) {
+    errors["logLevel"] = "Must be debug, info, warn, or error.";
+  }
+  const interval = asPollInterval(readField(input, "pollIntervalMs"));
+  if (interval === undefined) {
+    errors["pollIntervalMs"] = "Must be an integer from 1000 to 60000.";
+  }
+  if (Object.keys(errors).length > 0 || !isLogLevel(logLevel) || interval === undefined) {
+    return { errors, valid: false };
+  }
+  return {
+    errors: {},
+    valid: true,
+    value: { ...input, logLevel, pollIntervalMs: interval },
+  };
+};
+
 export const configPath = (root = process.cwd()): string =>
-  root + "/.agent-stack/control-plane.config.json";
-export const readConfiguration = async (root = process.cwd()): Promise<ControlPlaneConfig> => {
+  [root, ".agent-stack/control-plane.config.json"].join("/");
+
+export const readConfiguration = async (root = process.cwd()): Promise<JsonObject> => {
   try {
     const { readFile } = await import("node:fs/promises");
-    return {
-      ...defaultConfig,
-      ...(JSON.parse(await readFile(configPath(root), "utf8")) as Record<string, unknown>),
-    } as ControlPlaneConfig;
+    const parsed = parseJson(await readFile(configPath(root), "utf-8"));
+    return isJsonObject(parsed) ? { ...defaultConfig, ...parsed } : defaultConfig;
   } catch {
     return defaultConfig;
   }
 };
+
 export const writeConfiguration = async (
-  input: unknown,
+  input: JsonValue,
   root = process.cwd(),
 ): Promise<ConfigurationValidation> => {
   const validation = validateConfiguration(input);
-  if (!validation.valid || validation.value === undefined) return validation;
+  if (!validation.valid || validation.value === undefined) {
+    return validation;
+  }
   const { rename, writeFile } = await import("node:fs/promises");
   const target = configPath(root);
-  const temporary = target + ".tmp-" + process.pid;
-  await writeFile(temporary, JSON.stringify(validation.value, null, 2) + "\\n", "utf8");
+  const temporary = [target, ".tmp-", String(process.pid)].join("");
+  await writeFile(temporary, [JSON.stringify(validation.value, null, 2), ""].join("\\n"), "utf-8");
   await rename(temporary, target);
   return validation;
 };
+
 export const configurationStatus = (
   effective: ControlPlaneConfig,
   applied: ControlPlaneConfig = defaultConfig,
-): StatusResult => ({
-  status: JSON.stringify(effective) === JSON.stringify(applied) ? "healthy" : "pending",
-  observedAt,
-  message:
-    JSON.stringify(effective) === JSON.stringify(applied)
-      ? "Configuration applied"
-      : "pending-reload",
-  data: { source: "file", effective },
-});
-const redactKeys = /token|password|secret|apiKey|authorization/i;
-export const redactDiagnostics = (value: unknown): unknown =>
-  Array.isArray(value)
-    ? value.map((entry) => redactDiagnostics(entry))
-    : value !== null && typeof value === "object"
-      ? Object.fromEntries(
-          Object.entries(value).map(([name, entry]) => [
-            name,
-            redactKeys.test(name) ? "[REDACTED]" : redactDiagnostics(entry),
-          ]),
-        )
-      : value;
+): StatusResult => {
+  const appliedNow = JSON.stringify(effective) === JSON.stringify(applied);
+  return {
+    data: { effective, source: "file" },
+    message: appliedNow ? "Configuration applied" : "pending-reload",
+    observedAt,
+    status: appliedNow ? "healthy" : "pending",
+  };
+};
+
+const redactKeys = /token|password|secret|apiKey|authorization/iu;
+
+export const redactDiagnostics = (value: JsonValue): JsonValue => {
+  if (Array.isArray(value)) {
+    return value.map((entry) => redactDiagnostics(entry));
+  }
+  if (isJsonObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, entry]) => [
+        name,
+        redactKeys.test(name) ? "[REDACTED]" : redactDiagnostics(entry),
+      ]),
+    );
+  }
+  return value;
+};
+
 export const referenceDiagnostics = (): readonly DiagnosticRecord[] => [
   {
     name: "reference",
+    redacted: true,
     status: "healthy",
     value: redactDiagnostics({
-      service: "local",
       authorization: "reference-token",
       nested: { password: "hidden" },
+      service: "local",
     }),
-    redacted: true,
   },
 ];
-export const runOperation = (request: OperationRequest): OperationResult => ({
-  action: request.action,
-  status: !request.confirmed ? "pending" : request.simulateFailure ? "degraded" : "healthy",
-  observedAt,
-  message: !request.confirmed
-    ? "Confirmation required"
-    : request.simulateFailure
-      ? "Simulated operation failure"
-      : request.action + " completed",
-  data: { confirmed: request.confirmed },
-});
+
+export const runOperation = (request: OperationRequest): OperationResult => {
+  if (!request.confirmed) {
+    return {
+      action: request.action,
+      data: { confirmed: request.confirmed },
+      message: "Confirmation required",
+      observedAt,
+      status: "pending",
+    };
+  }
+  if (request.simulateFailure === true) {
+    return {
+      action: request.action,
+      data: { confirmed: request.confirmed },
+      message: "Simulated operation failure",
+      observedAt,
+      status: "degraded",
+    };
+  }
+  return {
+    action: request.action,
+    data: { confirmed: request.confirmed },
+    message: [request.action, "completed"].join(" "),
+    observedAt,
+    status: "healthy",
+  };
+};
+
 export const runSelfTest = (simulateFailure = false): SelfTestResult => ({
-  status: simulateFailure ? "degraded" : "healthy",
-  observedAt,
-  message: simulateFailure ? "Simulated self-test failure" : "All reference contracts passed",
   checks: [
     {
+      message: simulateFailure ? "Simulated failure" : "healthy",
       name: "health",
       passed: !simulateFailure,
-      message: simulateFailure ? "Simulated failure" : "healthy",
     },
   ],
+  message: simulateFailure ? "Simulated self-test failure" : "All reference contracts passed",
+  observedAt,
+  status: simulateFailure ? "degraded" : "healthy",
 });
   `;
 }
@@ -441,9 +535,10 @@ function routeRegistryFile(selection: FeatureSelection): string {
 function controlPlaneAppFile(): string {
   return text`
 import { useState } from "react";
+
 import { routeRegistry } from "./route-registry.js";
 
-export function ControlPlaneApp() {
+export const ControlPlaneApp = () => {
   const [active, setActive] = useState(routeRegistry[0]?.id ?? "overview");
   const route = routeRegistry.find((entry) => entry.id === active) ?? routeRegistry[0];
   return (
@@ -453,7 +548,7 @@ export function ControlPlaneApp() {
         <p>Deterministic local reference control plane</p>
       </header>
       <div
-        style={{ display: "grid", gridTemplateColumns: "minmax(10rem, 16rem) 1fr", gap: "1rem" }}
+        style={{ display: "grid", gap: "1rem", gridTemplateColumns: "minmax(10rem, 16rem) 1fr" }}
       >
         <nav aria-label="Control-plane navigation">
           <ul>
@@ -462,7 +557,9 @@ export function ControlPlaneApp() {
                 <button
                   type="button"
                   aria-current={entry.id === active ? "page" : undefined}
-                  onClick={() => setActive(entry.id)}
+                  onClick={() => {
+                    setActive(entry.id);
+                  }}
                 >
                   {entry.label}
                 </button>
@@ -476,18 +573,19 @@ export function ControlPlaneApp() {
       </div>
     </div>
   );
-}
+};
   `;
 }
 
 function overviewFile(): string {
   return text`
 import type { RouteDefinition } from "../contracts.js";
+
 import { referenceOverview } from "../adapters/reference.js";
+
 export const overviewRoute: RouteDefinition = {
-  id: "overview" as RouteDefinition["id"],
+  id: "overview",
   label: "Overview",
-  result: referenceOverview,
   render: () => (
     <section>
       <h2>Overview</h2>
@@ -495,6 +593,7 @@ export const overviewRoute: RouteDefinition = {
       <output>Status: {referenceOverview().status}</output>
     </section>
   ),
+  result: referenceOverview,
 };
   `;
 }
@@ -502,11 +601,12 @@ export const overviewRoute: RouteDefinition = {
 function healthFile(): string {
   return text`
 import type { RouteDefinition } from "../contracts.js";
+
 import { referenceHealth } from "../adapters/reference.js";
+
 export const healthRoute: RouteDefinition = {
-  id: "health" as RouteDefinition["id"],
+  id: "health",
   label: "Health",
-  result: referenceHealth,
   render: () => (
     <section>
       <h2>Health</h2>
@@ -514,20 +614,28 @@ export const healthRoute: RouteDefinition = {
       <output>Status: {referenceHealth().status}</output>
     </section>
   ),
+  result: referenceHealth,
 };
   `;
 }
 
 function configurationFile(): string {
   return text`
-import type { RouteDefinition } from "../contracts.js";
 import { useEffect, useState } from "react";
-function ConfigurationPanel() {
-  const [configuration, setConfiguration] = useState<unknown>(null);
+
+import type { JsonValue, RouteDefinition } from "../contracts.js";
+
+import { parseJson } from "../adapters/reference.js";
+
+const ConfigurationPanel = () => {
+  const [configuration, setConfiguration] = useState<JsonValue>(null);
   useEffect(() => {
-    void fetch("/__control-plane/config")
-      .then((response) => response.json() as Promise<unknown>)
-      .then(setConfiguration);
+    const load = async (): Promise<void> => {
+      const response = await fetch("/__control-plane/config");
+      const payload = parseJson(JSON.stringify(await response.json()));
+      setConfiguration(payload);
+    };
+    void load();
   }, []);
   return (
     <section>
@@ -537,16 +645,17 @@ function ConfigurationPanel() {
       <pre>{JSON.stringify(configuration, null, 2)}</pre>
     </section>
   );
-}
+};
+
 export const configurationRoute: RouteDefinition = {
   id: "configuration",
   label: "Configuration",
-  result: () => ({
-    status: "pending",
-    observedAt: "1970-01-01T00:00:00.000Z",
-    message: "Configuration source: file",
-  }),
   render: () => <ConfigurationPanel />,
+  result: () => ({
+    message: "Configuration source: file",
+    observedAt: "1970-01-01T00:00:00.000Z",
+    status: "pending",
+  }),
 };
   `;
 }
@@ -554,11 +663,12 @@ export const configurationRoute: RouteDefinition = {
 function operationsFile(): string {
   return text`
 import type { RouteDefinition } from "../contracts.js";
+
 import { referenceHealth } from "../adapters/reference.js";
+
 export const operationsRoute: RouteDefinition = {
-  id: "operations" as RouteDefinition["id"],
+  id: "operations",
   label: "Operations",
-  result: referenceHealth,
   render: () => (
     <section>
       <h2>Operations</h2>
@@ -566,6 +676,7 @@ export const operationsRoute: RouteDefinition = {
       <output>Status: {referenceHealth().status}</output>
     </section>
   ),
+  result: referenceHealth,
 };
   `;
 }
@@ -573,15 +684,12 @@ export const operationsRoute: RouteDefinition = {
 function diagnosticsFile(): string {
   return text`
 import type { RouteDefinition } from "../contracts.js";
+
 import { referenceDiagnostics } from "../adapters/reference.js";
+
 export const diagnosticsRoute: RouteDefinition = {
   id: "diagnostics",
   label: "Diagnostics",
-  result: () => ({
-    status: "healthy",
-    observedAt: "1970-01-01T00:00:00.000Z",
-    message: "Redacted diagnostics",
-  }),
   render: () => (
     <section>
       <h2>Diagnostics</h2>
@@ -589,6 +697,11 @@ export const diagnosticsRoute: RouteDefinition = {
       <pre>{JSON.stringify(referenceDiagnostics(), null, 2)}</pre>
     </section>
   ),
+  result: () => ({
+    message: "Redacted diagnostics",
+    observedAt: "1970-01-01T00:00:00.000Z",
+    status: "healthy",
+  }),
 };
   `;
 }
@@ -596,11 +709,12 @@ export const diagnosticsRoute: RouteDefinition = {
 function selfTestFile(): string {
   return text`
 import type { RouteDefinition } from "../contracts.js";
+
 import { referenceHealth } from "../adapters/reference.js";
+
 export const selftestRoute: RouteDefinition = {
-  id: "self-test" as RouteDefinition["id"],
+  id: "self-test",
   label: "Self-test",
-  result: referenceHealth,
   render: () => (
     <section>
       <h2>Self-test</h2>
@@ -608,6 +722,7 @@ export const selftestRoute: RouteDefinition = {
       <output>Status: {referenceHealth().status}</output>
     </section>
   ),
+  result: referenceHealth,
 };
   `;
 }
@@ -615,27 +730,36 @@ export const selftestRoute: RouteDefinition = {
 function commandsFile(): string {
   return text`
 import { runOperation, runSelfTest } from "./adapters/reference.js";
+
 export const runSmoke = (arguments_: readonly string[]): number => {
   const [command = "health", ...rest] = arguments_;
   if (command === "operations") {
-    const action = rest[0];
-    if (action !== "refresh" && action !== "rebuild") return 2;
+    const [action] = rest;
+    if (action !== "refresh" && action !== "rebuild") {
+      return 2;
+    }
     const result = runOperation({
       action,
       confirmed: rest.includes("--confirm"),
       simulateFailure: rest.includes("--simulate-failure"),
     });
-    process.stdout.write(JSON.stringify(result) + "\\n");
+    process.stdout.write([JSON.stringify(result), ""].join("\\n"));
     return result.status === "degraded" ? 1 : 0;
   }
   if (command === "self-test") {
-    if (rest.some((name) => name !== "--simulate-failure")) return 2;
-    process.stdout.write(JSON.stringify(runSelfTest(rest.includes("--simulate-failure"))) + "\\n");
+    if (rest.some((name) => name !== "--simulate-failure")) {
+      return 2;
+    }
+    process.stdout.write(
+      [JSON.stringify(runSelfTest(rest.includes("--simulate-failure"))), ""].join("\\n"),
+    );
     return 0;
   }
   if (command === "health") {
     process.stdout.write(
-      JSON.stringify({ status: "healthy", observedAt: "1970-01-01T00:00:00.000Z" }) + "\\n",
+      [JSON.stringify({ observedAt: "1970-01-01T00:00:00.000Z", status: "healthy" }), ""].join(
+        "\\n",
+      ),
     );
     return 0;
   }
@@ -647,6 +771,7 @@ export const runSmoke = (arguments_: readonly string[]): number => {
 function smokeFile(): string {
   return text`
 import { runSmoke } from "../src/control-plane/commands.js";
+
 process.exitCode = runSmoke(process.argv.slice(2));
   `;
 }

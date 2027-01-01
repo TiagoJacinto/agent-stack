@@ -12,22 +12,25 @@ describe("configurator model", () => {
   it("locks dependency rows and names why they stay selected", () => {
     const requested = toggleRequested([], "gitleaks");
     expect(requested).toEqual(["gitleaks"]);
-    expect(lockReason("github-actions", requested)).toBe("gitleaks");
+    expect(lockReason("github-actions", requested)).toBe("Secret scanning");
     const tree = catalogTree(requested, "pnpm");
     const github = tree.find((node) => node.value === "github-actions");
     expect(github?.locked).toBe(true);
     expect(github?.checked).toBe(true);
-    expect(github?.reason).toBe("gitleaks");
+    expect(github?.reason).toBe("Secret scanning");
   });
 
-  it("keeps TypeScript locked on the tree", () => {
+  it("hides child features until their parent is selected", () => {
     const tree = catalogTree([], "bun");
-    expect(tree[0]).toMatchObject({
-      label: "TypeScript + Node",
-      locked: true,
-      reason: "every project",
-    });
-    expect(tree[1]).toMatchObject({ label: "bun", locked: true, reason: "package manager" });
+    expect(tree.some((node) => node.label === "Formatting")).toBe(true);
+    expect(tree.some((node) => node.label === "Linting")).toBe(true);
+    expect(tree.find((node) => node.label === "Linting")?.children ?? []).toEqual([]);
+    const withLint = catalogTree(["oxlint"], "bun");
+    expect(
+      withLint
+        .find((node) => node.label === "Linting")
+        ?.children?.some((node) => node.label === "Anti-slop"),
+    ).toBe(true);
   });
 
   it("resolves individual features with live dependencies", () => {

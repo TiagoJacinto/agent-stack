@@ -27,8 +27,10 @@ export interface ManifestV2 {
   readonly agentStackVersion?: string;
   readonly packageManager: PackageManager;
   readonly initialPreset?: string;
+  readonly presets?: readonly string[];
   readonly selection: {
     readonly mode: "preset" | "features";
+    readonly presets?: readonly string[];
     readonly requested: readonly string[];
     readonly resolved: readonly string[];
     readonly omitted: readonly string[];
@@ -97,13 +99,17 @@ export function createManifest(
   operation: "create" | "merge" = "create",
 ): ManifestV2 {
   const snapshot = resolutionSnapshot(selection, operation);
+  const initialPreset = initialPresetOf(selection);
+  const chosen = chosenPresets(selection);
   return {
     schemaVersion: 2,
     agentStackVersion: packageVersion,
-    ...(selection.mode === "preset" ? { initialPreset: selection.preset } : {}),
+    ...(initialPreset === undefined ? {} : { initialPreset }),
+    ...(chosen.length === 0 ? {} : { presets: chosen }),
     packageManager: selection.packageManager,
     selection: {
       mode: selection.mode,
+      ...(chosen.length === 0 ? {} : { presets: chosen }),
       requested: snapshot.requested,
       resolved: snapshot.resolved,
       omitted: snapshot.omitted,
@@ -141,6 +147,11 @@ export function normalizeManifest(raw: Record<string, unknown>): ManifestV2 {
       ? { agentStackVersion: raw.agentStackVersion }
       : {}),
     ...(typeof raw.initialPreset === "string" ? { initialPreset: raw.initialPreset } : {}),
+    ...(stringArray(raw.presets).length > 0
+      ? { presets: stringArray(raw.presets) }
+      : typeof raw.initialPreset === "string"
+        ? { presets: [raw.initialPreset] }
+        : {}),
     packageManager,
     selection: {
       mode:
@@ -148,6 +159,13 @@ export function normalizeManifest(raw: Record<string, unknown>): ManifestV2 {
         (typeof raw.initialPreset === "string" && !isObject(raw.selection))
           ? "preset"
           : "features",
+      ...(stringArray(selection.presets).length > 0
+        ? { presets: stringArray(selection.presets) }
+        : stringArray(raw.presets).length > 0
+          ? { presets: stringArray(raw.presets) }
+          : typeof raw.initialPreset === "string"
+            ? { presets: [raw.initialPreset] }
+            : {}),
       requested,
       resolved,
       omitted,
@@ -177,6 +195,16 @@ export function appendResolutionHistory(
 function snapshotWithoutTime(snapshot: ResolutionSnapshot): Omit<ResolutionSnapshot, "at"> {
   const { at: _at, ...rest } = snapshot;
   return rest;
+}
+
+function chosenPresets(selection: FeatureSelection): readonly string[] {
+  if (selection.presets !== undefined && selection.presets.length > 0) return selection.presets;
+  return selection.mode === "preset" && selection.preset !== undefined ? [selection.preset] : [];
+}
+
+function initialPresetOf(selection: FeatureSelection): string | undefined {
+  if (selection.mode === "preset" && selection.preset !== undefined) return selection.preset;
+  return chosenPresets(selection)[0];
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -217,6 +245,7 @@ export function featureForPath(path: string, selection: FeatureSelection): strin
     if (route !== undefined) return `control-plane-${route}`;
     if (
       path.startsWith("src/control-plane/") ||
+      path === "src/app.tsx" ||
       path === "src/App.tsx" ||
       path === "tools/control-plane-smoke.ts"
     ) {
