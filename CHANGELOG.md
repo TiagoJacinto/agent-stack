@@ -1,5 +1,78 @@
 # Changelog
 
+## [3.0.0](https://github.com/TiagoJacinto/agent-stack/compare/create-better-agent-stack-v2.1.0...create-better-agent-stack-v3.0.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* replace compatibility prompt scenarios with noninteractive rejection
+* migrate merge acceptance scenarios to flags
+* migrate target validation to noninteractive flags
+* migrate React scenarios to flags
+* migrate property testing scenario to flags
+* migrate feature selection scenarios to flags
+* migrate Bun package manager scenario to flags
+* migrate individual feature selection to flags
+* remove obsolete piped ratings helper
+* migrate unrated project scenario to flags
+* migrate interactive ratings scenario to flags
+* reject piped answers in rating flows
+* replace piped feature chooser scenario with flags
+* align acceptance scenarios with flags-only non-TTY mode
+* interactive answers are no longer read from piped stdin; use flags for non-TTY runs.
+
+### Features
+
+* add manifest and command inventory contracts ([#54](https://github.com/TiagoJacinto/agent-stack/issues/54)) ([#62](https://github.com/TiagoJacinto/agent-stack/issues/62)) ([b9117ad](https://github.com/TiagoJacinto/agent-stack/commit/b9117add478ccfbd001012d6a3f97bef12de77f9))
+* add tui configurator and automatic verification ([5ecdf05](https://github.com/TiagoJacinto/agent-stack/commit/5ecdf05d2051052cbe1850c86a6c538bd3b7e3b8))
+* define capability dependency resolution semantics ([#52](https://github.com/TiagoJacinto/agent-stack/issues/52)) ([#59](https://github.com/TiagoJacinto/agent-stack/issues/59)) ([b356b27](https://github.com/TiagoJacinto/agent-stack/commit/b356b275c1885e63891c87b8f0c0839484b32ae2))
+* finish the one-screen configurator (WIP: full check red) ([22a975d](https://github.com/TiagoJacinto/agent-stack/commit/22a975d3418e27514417bf09cf17202774c19290))
+* make control-plane generation merge-safe and idempotent ([#58](https://github.com/TiagoJacinto/agent-stack/issues/58)) ([c2f2ccf](https://github.com/TiagoJacinto/agent-stack/commit/c2f2ccfac7af9ff1a144adb97c47b0bdd2b7952e))
+* register control-plane, route, UI, and verification capabilities ([#55](https://github.com/TiagoJacinto/agent-stack/issues/55)) ([#61](https://github.com/TiagoJacinto/agent-stack/issues/61)) ([6dc8154](https://github.com/TiagoJacinto/agent-stack/commit/6dc815416558bf94fa8779a7fff6210eaf28dbd9))
+* replace the tui configurator with a one-screen OpenTUI UI ([fb815be](https://github.com/TiagoJacinto/agent-stack/commit/fb815be6332e433f1fc910741bf3f33888952420))
+* scaffold runnable control-plane template and routes ([0e4dcec](https://github.com/TiagoJacinto/agent-stack/commit/0e4dcec1a39d6cdda68ae95517b20683e3346192))
+* scaffold runnable control-plane template and routes ([#56](https://github.com/TiagoJacinto/agent-stack/issues/56)) ([bafb2ca](https://github.com/TiagoJacinto/agent-stack/commit/bafb2caa72168b40429bbf034b39df1922a9c941))
+* scaffold runnable control-plane template and routes ([#56](https://github.com/TiagoJacinto/agent-stack/issues/56)) ([ed7e7e2](https://github.com/TiagoJacinto/agent-stack/commit/ed7e7e2b67abb3d4ecc4d9cdddcd3a49f793f9b3))
+
+
+### Bug Fixes
+
+* address control-plane review findings ([6a5e932](https://github.com/TiagoJacinto/agent-stack/commit/6a5e9329681c5ccbb635c9a5d1486b2f2ddc6e63))
+* align preset review with generation ([3360752](https://github.com/TiagoJacinto/agent-stack/commit/33607527cca15a4cd90d6fb203adee505d301970))
+* clear configurator frame before redraw ([e8922f3](https://github.com/TiagoJacinto/agent-stack/commit/e8922f3e286d5765a1c97203cd63b85514197cab))
+* collect the merge directory on the one-screen configurator ([9df91cd](https://github.com/TiagoJacinto/agent-stack/commit/9df91cd6a9ccd8fee2147c9ba82fad9b9f10df30))
+* detect Bun merges from package.json and lockfiles ([5260aee](https://github.com/TiagoJacinto/agent-stack/commit/5260aee7a22b1e09913094e859b0ad1677447318))
+* detect the merge package manager once and keep on-screen choices ([9971ad5](https://github.com/TiagoJacinto/agent-stack/commit/9971ad519ebe1de5d282317009b9b5e320e4390e))
+* isolate the pnpm bootstrap and close the remaining review gaps ([58d17f5](https://github.com/TiagoJacinto/agent-stack/commit/58d17f50375c050d8d6955c197e85da90ae9c917))
+* keep Bun merges on Bun and show errors after the UI closes ([4c2c8de](https://github.com/TiagoJacinto/agent-stack/commit/4c2c8de519e64d8e2819f854f847c7bc6e3742a2))
+* keep flag-only runs non-interactive and make no-pnpm checks pass ([c0fb469](https://github.com/TiagoJacinto/agent-stack/commit/c0fb469d5c629a93e9ad5ce683f15914df234b32))
+* make control-plane merges ownership-aware ([67ab27d](https://github.com/TiagoJacinto/agent-stack/commit/67ab27d29303d7872a86587882bd0ca7c06fa8fc))
+* make empty merges verifiable ([93fc13b](https://github.com/TiagoJacinto/agent-stack/commit/93fc13ba69ef238c6f35983e50c4af41768d6dbc))
+* refuse merge package-manager switches before writing ([596e91a](https://github.com/TiagoJacinto/agent-stack/commit/596e91a8438cb02e1e7a43521bf724ca88f4d872))
+* resolve the OpenTUI review findings before merge ([37d2ee8](https://github.com/TiagoJacinto/agent-stack/commit/37d2ee8ce082c938a6af2456ca9da90cb036b6ac))
+* show resolved features in review ([261af8c](https://github.com/TiagoJacinto/agent-stack/commit/261af8cfbde63431c0232362b424a2574c9a327a))
+* stop auto merge from claiming pnpm and name detection sources ([319727b](https://github.com/TiagoJacinto/agent-stack/commit/319727b48a4eef1638bd2e33cbf6115b3a5eba7e))
+* stop installing pnpm and keep failed projects in place ([7c992eb](https://github.com/TiagoJacinto/agent-stack/commit/7c992eb7d7c27e05bbc497444b001c62f7fa09c2))
+* warn about terminal support and unfreeze merged installs ([67b97f7](https://github.com/TiagoJacinto/agent-stack/commit/67b97f7ee1b162fde02e402b8b4d830d0e93ca6d))
+
+
+### Tests
+
+* align acceptance scenarios with flags-only non-TTY mode ([5f54fb8](https://github.com/TiagoJacinto/agent-stack/commit/5f54fb8ae872f5193d6ea82fc155c0f541aa9411))
+* migrate Bun package manager scenario to flags ([6fb72e3](https://github.com/TiagoJacinto/agent-stack/commit/6fb72e3afc9c05038442486638e69469989188b6))
+* migrate feature selection scenarios to flags ([0c6f001](https://github.com/TiagoJacinto/agent-stack/commit/0c6f0016613a439ba88946d686b07c524f8cbd92))
+* migrate individual feature selection to flags ([c31b8b2](https://github.com/TiagoJacinto/agent-stack/commit/c31b8b28fb560111f1d8e23b72569238174ac987))
+* migrate interactive ratings scenario to flags ([a352750](https://github.com/TiagoJacinto/agent-stack/commit/a3527503dffffbe1412fb545026b75af510fbb2c))
+* migrate merge acceptance scenarios to flags ([2fb5c3a](https://github.com/TiagoJacinto/agent-stack/commit/2fb5c3a12fd1b8167e2b22b0003377a66a531d00))
+* migrate property testing scenario to flags ([75f6f1e](https://github.com/TiagoJacinto/agent-stack/commit/75f6f1e68fc8f686d987429d52b2ac7567b1faba))
+* migrate React scenarios to flags ([893db1e](https://github.com/TiagoJacinto/agent-stack/commit/893db1e05193dc32c2de1a1bb0edff6d2700d4ed))
+* migrate target validation to noninteractive flags ([e38170e](https://github.com/TiagoJacinto/agent-stack/commit/e38170ef14f4692eed8953b4a197753f7ed68053))
+* migrate unrated project scenario to flags ([7d4c056](https://github.com/TiagoJacinto/agent-stack/commit/7d4c056a73e93388e5ae1a8a8e8b618fa1829963))
+* reject piped answers in rating flows ([3a7f204](https://github.com/TiagoJacinto/agent-stack/commit/3a7f204f006a148ce321d38d65908985739a55ff))
+* remove obsolete piped ratings helper ([18cb699](https://github.com/TiagoJacinto/agent-stack/commit/18cb699b52e220c87b26fe7d4d291bfdb091e6e2))
+* replace compatibility prompt scenarios with noninteractive rejection ([1c97b4b](https://github.com/TiagoJacinto/agent-stack/commit/1c97b4ba4eb629112d95808fa172307f6b0956f2))
+* replace piped feature chooser scenario with flags ([2f02c42](https://github.com/TiagoJacinto/agent-stack/commit/2f02c42d06a25a6971852eba3cbd4657f461ce10))
+
 ## [2.1.0](https://github.com/TiagoJacinto/agent-stack/compare/create-better-agent-stack-v2.0.0...create-better-agent-stack-v2.1.0) (2026-12-29)
 
 
