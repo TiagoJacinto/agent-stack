@@ -240,11 +240,22 @@ while time.time() < conflict_deadline:
         conflict_exited = True
         break
 if not conflict_exited:
-    try:
-        os.waitpid(conflict_pid, 0)
-        conflict_exited = True
-    except ChildProcessError:
-        conflict_exited = True
+    wait_deadline = time.time() + 5
+    while time.time() < wait_deadline:
+        try:
+            waited = os.waitpid(conflict_pid, os.WNOHANG)
+        except ChildProcessError:
+            conflict_exited = True
+            break
+        if waited[0] == conflict_pid:
+            conflict_exited = True
+            break
+        time.sleep(0.1)
+    if not conflict_exited:
+        try:
+            os.kill(conflict_pid, signal.SIGTERM)
+        except ProcessLookupError:
+            conflict_exited = True
 conflict_text = conflict_out.decode(errors="replace")
 checks["conflicting compiler flags in a TTY exit without hanging"] = (
     conflict_exited

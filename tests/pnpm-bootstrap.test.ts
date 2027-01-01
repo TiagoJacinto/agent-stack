@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
@@ -15,21 +15,17 @@ function pathWithoutPnpm(): string {
     .join(delimiter);
 }
 
-async function createWithoutPnpm(name: string, workspace: string, temporary: string) {
-  return new Promise<{ code: number | null; stdout: string; stderr: string }>((done, reject) => {
-    const child = spawn(
-      process.execPath,
-      [cli, "--name", name, "--preset", "minimum", "--package-manager", "pnpm"],
-      {
-        cwd: workspace,
-        env: {
-          ...process.env,
-          PATH: pathWithoutPnpm(),
-          TMPDIR: temporary,
-        },
-        timeout: 30_000,
-      },
-    );
+async function runCli(
+  args: readonly string[],
+  workspace: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((done, reject) => {
+    const child = spawn(process.execPath, [cli, ...args], {
+      cwd: workspace,
+      env,
+      timeout: 30_000,
+    });
     const output = { stdout: "", stderr: "" };
     child.stdout.on("data", (chunk: Buffer) => (output.stdout += chunk.toString()));
     child.stderr.on("data", (chunk: Buffer) => (output.stderr += chunk.toString()));
@@ -38,43 +34,64 @@ async function createWithoutPnpm(name: string, workspace: string, temporary: str
   });
 }
 
-describe("pnpm bootstrap", () => {
-  it("creates a project from a cold temp directory when pnpm is absent", async () => {
-    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-pnpm-cold-"));
-    const temporary = await mkdtemp(join(tmpdir(), "agent-stack-pnpm-tmp-"));
+describe("missing pnpm and failed install", () => {
+  it("keeps the generated project and exits 1 when pnpm is absent", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-missing-pnpm-"));
     try {
-      const result = await createWithoutPnpm("cold-project", workspace, temporary);
-      expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
-      expect(result.stdout).toContain("Fetching pnpm@");
-      expect(await readdir(temporary)).toEqual([]);
-      expect(await readdir(workspace)).toContain("cold-project");
+      const result = await runCli(
+        ["--name", "kept-project", "--preset", "minimum", "--package-manager", "pnpm"],
+        workspace,
+        { ...process.env, PATH: pathWithoutPnpm() },
+      );
+      const output = `${result.stdout}${result.stderr}`;
+      expect(result.code, output).toBe(1);
+      expect(output).toContain("pnpm is not on PATH");
+      expect(output).toContain("npm install -g pnpm@10.11.0");
+      expect(output).toContain("pnpm install");
+      expect(output).toContain("pnpm check");
+      expect(output).not.toContain("Fetching pnpm@");
+      expect(await readdir(workspace)).toContain("kept-project");
+      expect(existsSync(join(workspace, "kept-project", "package.json"))).toBe(true);
     } finally {
       await rm(workspace, { recursive: true, force: true });
-      await rm(temporary, { recursive: true, force: true });
     }
   });
 
-  it("lets concurrent first runs fetch pnpm independently", async () => {
-    const temporary = await mkdtemp(join(tmpdir(), "agent-stack-pnpm-concurrent-"));
-    const workspaces = await Promise.all(
-      [0, 1].map(() => mkdtemp(join(tmpdir(), "agent-stack-pnpm-parallel-"))),
-    );
+  it("deletes nothing when install fails", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-failed-install-"));
+    const fakeBin = await mkdtemp(join(tmpdir(), "agent-stack-fake-pnpm-"));
+    const existing = join(workspace, "existing-empty");
     try {
-      const results = await Promise.all(
-        workspaces.map((workspace, index) =>
-          createWithoutPnpm(`parallel-${index}`, workspace, temporary),
-        ),
+      await mkdir(existing);
+      await writeFile(join(fakeBin, "pnpm"), "#!/bin/sh\necho install failed >&2\nexit 1\n");
+      await chmod(join(fakeBin, "pnpm"), 0o755);
+      const env = {
+        ...process.env,
+        PATH: `${fakeBin}${delimiter}${pathWithoutPnpm()}`,
+      };
+      const created = await runCli(
+        ["--name", "failed-project", "--preset", "minimum", "--package-manager", "pnpm"],
+        workspace,
+        env,
       );
-      for (const [index, result] of results.entries()) {
-        expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
-        expect(await readdir(workspaces[index] ?? "")).toContain(`parallel-${index}`);
-      }
-      expect(await readdir(temporary)).toEqual([]);
+      const createdOutput = `${created.stdout}${created.stderr}`;
+      expect(created.code, createdOutput).toBe(1);
+      expect(createdOutput).toContain("The project remains at");
+      expect(createdOutput).toContain("pnpm install");
+      expect(existsSync(join(workspace, "failed-project", "package.json"))).toBe(true);
+
+      const reused = await runCli(
+        ["--name", "existing-empty", "--preset", "minimum", "--package-manager", "pnpm"],
+        workspace,
+        env,
+      );
+      const reusedOutput = `${reused.stdout}${reused.stderr}`;
+      expect(reused.code, reusedOutput).toBe(1);
+      expect(existsSync(existing)).toBe(true);
+      expect(existsSync(join(existing, "package.json"))).toBe(true);
     } finally {
-      await Promise.all(
-        workspaces.map((workspace) => rm(workspace, { recursive: true, force: true })),
-      );
-      await rm(temporary, { recursive: true, force: true });
+      await rm(workspace, { recursive: true, force: true });
+      await rm(fakeBin, { recursive: true, force: true });
     }
   });
 });

@@ -3,11 +3,9 @@
 import { createInterface } from "node:readline/promises";
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { stdin, stdout } from "node:process";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -17,7 +15,6 @@ import {
   featureCatalog,
   linterFeatures,
   packageManagers,
-  packageManagerVersions,
   type PackageManager,
   presetSelection,
   presets,
@@ -80,7 +77,8 @@ async function main(): Promise<void> {
         "Interactive commands open a one-screen OpenTUI configurator on Bun (>=1.3.14). Non-TTY commands require flags and never prompt.\n" +
         "Flag-only use stays available on Node (>=24). If the screen looks wrong, cancel and rerun with --no-interactive plus --preset or --features.\n" +
         "Options: --name <name> --preset <minimum|low|medium|high|maximum> --features <ids> --package-manager <pnpm|bun> --no-interactive\n" +
-        "Ratings: --danger --complexity --vagueness --exposure --without <ids>\n",
+        "Ratings: --danger --complexity --vagueness --exposure --without <ids>\n" +
+        "The default package manager is pnpm and must already be on PATH. If it is missing, the generated project is kept and the command exits 1.\n",
     );
     return;
   }
@@ -194,9 +192,6 @@ async function main(): Promise<void> {
           : "Project name is required.",
       );
     }
-    const pnpmReady =
-      selection.packageManager === "pnpm" && !executableOnPath("pnpm") ? resolvePnpm() : undefined;
-    pnpmReady?.catch(() => undefined);
     const result =
       options.command === "create"
         ? await generateProject({ targetDirectory, selection })
@@ -210,16 +205,6 @@ async function main(): Promise<void> {
       const report = ratingReport(rating, result.rating ?? rating, selection.features, declined);
       stdout.write(`Suggestions from project ratings:\n${report.join("\n")}\n`);
     }
-    try {
-      await installAndCheck(result.directory, selection.packageManager);
-    } catch (error) {
-      if (options.command === "create") {
-        await rm(result.directory, { recursive: true, force: true });
-      }
-      throw error;
-    } finally {
-      await cleanupFetchedPnpm();
-    }
     const recreate = recreateCommand({
       command: options.command,
       targetDirectory,
@@ -228,13 +213,24 @@ async function main(): Promise<void> {
       ratings,
       declined,
     });
-    stdout.write(
+    const created =
       `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} (${result.files.length} files).\n` +
-        result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("") +
-        `Recreate: ${recreate}\n`,
-    );
+      result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("");
+    if (selection.packageManager === "pnpm" && !executableOnPath("pnpm")) {
+      stdout.write(created + missingPnpmMessage(result.directory) + `Recreate: ${recreate}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      await installAndCheck(result.directory, selection.packageManager);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `${detail}\nThe project remains at ${result.directory}.\nRetry:\n${retryCommands(result.directory, selection.packageManager)}`,
+      );
+    }
+    stdout.write(`${created}Recreate: ${recreate}\n`);
   } finally {
-    await cleanupFetchedPnpm().catch(() => undefined);
     input.close();
   }
 }
@@ -246,17 +242,7 @@ async function installAndCheck(directory: string, packageManager: PackageManager
       await executeFile("bun", ["check"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
       return;
     }
-    try {
-      await runPnpm("pnpm", directory, process.env);
-    } catch (error) {
-      if (!isMissingExecutable(error)) throw error;
-      const pnpm = await resolvePnpm();
-      const env = {
-        ...process.env,
-        PATH: `${dirname(pnpm)}${delimiter}${process.env.PATH ?? ""}`,
-      };
-      await runPnpm(pnpm, directory, env);
-    }
+    await runPnpm("pnpm", directory, process.env);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const output = commandErrorText(error);
@@ -265,13 +251,18 @@ async function installAndCheck(directory: string, packageManager: PackageManager
   }
 }
 
-function isMissingExecutable(error: unknown): boolean {
+function missingPnpmMessage(directory: string): string {
   return (
-    error !== null &&
-    typeof error === "object" &&
-    "code" in error &&
-    (error.code === "ENOENT" || error.code === "ENOTDIR")
+    `pnpm is not on PATH, so dependencies were not installed and check was not run.\n` +
+    `The generated project remains at ${directory}.\n` +
+    `Install pnpm 10.11.0, then finish:\n` +
+    `  npm install -g pnpm@10.11.0\n` +
+    retryCommands(directory, "pnpm")
   );
+}
+
+function retryCommands(directory: string, packageManager: PackageManager): string {
+  return `  cd ${directory}\n  ${packageManager} install\n  ${packageManager} check\n`;
 }
 
 function commandErrorText(error: unknown): string {
@@ -288,9 +279,6 @@ function readCommandStream(error: object, key: "stderr" | "stdout"): string {
   if (value instanceof Uint8Array) return new TextDecoder().decode(value).trim();
   return "";
 }
-
-let cachedPnpm: Promise<string> | undefined;
-let fetchedPnpmDirectory: string | undefined;
 
 async function runPnpm(pnpm: string, directory: string, env: NodeJS.ProcessEnv): Promise<void> {
   // Merge has just edited package.json. A frozen lockfile, the CI default, cannot match yet.
@@ -312,60 +300,6 @@ function executableOnPath(name: string): boolean {
   return (process.env.PATH ?? "")
     .split(delimiter)
     .some((directory) => directory !== "" && existsSync(join(directory, name)));
-}
-
-function resolvePnpm(): Promise<string> {
-  cachedPnpm ??= resolvePnpmUncached();
-  return cachedPnpm;
-}
-
-async function resolvePnpmUncached(): Promise<string> {
-  if (executableOnPath("pnpm")) return "pnpm";
-  stdout.write(
-    `pnpm is not on PATH. Fetching pnpm@${packageManagerVersions.pnpm} for this run only.\n`,
-  );
-  const staging = await mkdtemp(join(tmpdir(), "create-better-agent-stack-pnpm-"));
-  fetchedPnpmDirectory = staging;
-  if (executableOnPath("bun")) {
-    await executeFile("bun", ["add", `pnpm@${packageManagerVersions.pnpm}`], {
-      cwd: staging,
-      timeout: 120_000,
-      encoding: "utf8",
-    });
-  } else {
-    await executeFile(
-      "npm",
-      [
-        "install",
-        "--prefix",
-        staging,
-        "--no-fund",
-        "--no-audit",
-        `pnpm@${packageManagerVersions.pnpm}`,
-      ],
-      { timeout: 120_000, encoding: "utf8" },
-    );
-  }
-  const binary = join(staging, "node_modules", ".bin", "pnpm");
-  if (!existsSync(binary)) {
-    throw new Error(`pnpm ${packageManagerVersions.pnpm} did not install into ${staging}.`);
-  }
-  return binary;
-}
-
-async function cleanupFetchedPnpm(): Promise<void> {
-  if (cachedPnpm !== undefined) {
-    await cachedPnpm.catch(() => undefined);
-  }
-  if (fetchedPnpmDirectory === undefined) return;
-  await rm(fetchedPnpmDirectory, {
-    recursive: true,
-    force: true,
-    maxRetries: 8,
-    retryDelay: 50,
-  });
-  fetchedPnpmDirectory = undefined;
-  cachedPnpm = undefined;
 }
 
 function hasCompleteFlags(options: CliOptions): boolean {
