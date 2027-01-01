@@ -154,7 +154,7 @@ export function ratingRecord(
   features: readonly string[],
   declined: ReadonlySet<SuggestionId>,
 ): RatingRecord | undefined {
-  if (Object.keys(ratings).length === 0) return undefined;
+  if (ratingNames.every((name) => ratings[name] === undefined)) return undefined;
   return {
     ratings,
     suggestions: suggestions(ratings).map((suggestion) => ({

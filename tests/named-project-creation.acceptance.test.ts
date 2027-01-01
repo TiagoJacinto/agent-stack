@@ -148,7 +148,8 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
       expect(result.code).not.toBe(0);
       expect(result.stdout).not.toMatch(/Project directory:|Package manager \[|Include .*\?/);
     });
-    And("the error explains {string}", (_context, _problem: string) => {
+    And("the error explains {string}", (_context, problem: string) => {
+      expect(problem).toBe("the project name is invalid");
       expect(result.stderr).toMatch(/invalid project name/i);
     });
     And("the workspace remains empty", async () => {

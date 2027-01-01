@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { describeFeature, loadFeature } from "@amiceli/vitest-cucumber";
 import { expect } from "vitest";
 
-import { featureCatalog, presetSelection, shippingGates, type Preset } from "../src/catalog.js";
+import { presetSelection, shippingGates, type Preset } from "../src/catalog.js";
 import { evaluateGeneratedModule, parseWorkflow } from "./artifact-semantics.js";
 
 const executeFile = promisify(execFile);
@@ -1451,7 +1451,188 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
       );
     },
   );
+
+  Scenario("Configure a project on the one-screen OpenTUI", ({ Given, When, Then, And }) => {
+    let screen = "";
+
+    Given("an empty workspace for a new project", async () => {
+      workspace = await mkdtemp(join(tmpdir(), "create-agent-stack-acceptance-"));
+    });
+
+    When(
+      "I open the interactive configurator for {string} at 80x24",
+      async (_context, projectName: string) => {
+        screen = await runConfiguratorPty(
+          requireState(workspace, "The workspace was not created."),
+          projectName,
+          [],
+        );
+      },
+    );
+
+    Then(
+      "the configurator shows features, details, project name, package manager, preset, and ratings",
+      async () => {
+        expect(screen).toContain("Features");
+        expect(screen).toContain("Details");
+        expect(screen).toContain("Name:");
+        expect(screen).toContain("PM:");
+        expect(screen).toContain("Preset:");
+        expect(screen).toContain("danger:");
+      },
+    );
+
+    And("locked rows show why they are locked", async () => {
+      expect(screen).toContain("[locked");
+      expect(screen).toContain("every project");
+    });
+
+    When("I close and open the Linting branch", async () => {
+      const closed = await runConfiguratorPty(
+        requireState(workspace, "The workspace was not created."),
+        "screen-project",
+        ["down", "down", "down", "left"],
+      );
+      expect(closed).toContain("Linting");
+      expect(closed).not.toContain("Anti-slop");
+      screen = await runConfiguratorPty(
+        requireState(workspace, "The workspace was not created."),
+        "screen-project",
+        ["down", "down", "down", "left", "right"],
+      );
+      expect(screen).toContain("Anti-slop");
+    });
+
+    And("I toggle Formatting", async () => {
+      screen = await runConfiguratorPty(
+        requireState(workspace, "The workspace was not created."),
+        "screen-project",
+        ["down", "down", "space"],
+      );
+      expect(screen).toContain("[x] Formatting");
+    });
+
+    And("I scroll the feature tree", async () => {
+      screen = await runConfiguratorPty(
+        requireState(workspace, "The workspace was not created."),
+        "screen-project",
+        Array.from({ length: 18 }, () => "down"),
+      );
+      expect(screen).not.toContain("Formatting");
+      expect(screen).toContain("Features");
+    });
+
+    And("I resize the terminal", async () => {
+      screen = await runConfiguratorPty(
+        requireState(workspace, "The workspace was not created."),
+        "screen-project",
+        ["resize"],
+      );
+    });
+
+    Then("the configurator still shows the feature tree", async () => {
+      expect(screen).toContain("Features");
+      expect(screen).toContain("Formatting");
+    });
+  });
 });
+
+async function runConfiguratorPty(
+  cwd: string,
+  projectName: string,
+  actions: readonly string[],
+): Promise<string> {
+  const script = `
+import fcntl, os, pty, re, select, signal, struct, termios, time, sys
+cwd, cli, name = sys.argv[1], sys.argv[2], sys.argv[3]
+actions = sys.argv[4:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(cwd)
+    os.environ["TERM"] = "xterm-256color"
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    os.execvp("bun", ["bun", cli, "create", "--name", name])
+
+def drain(duration):
+    data = b""
+    end = time.time() + duration
+    while time.time() < end:
+        if not select.select([fd], [], [], 0.05)[0]:
+            continue
+        try:
+            chunk = os.read(fd, 16384)
+        except OSError:
+            break
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+def render(data, rows=24, cols=80):
+    grid = [[" "] * cols for _ in range(rows)]
+    row = col = 0
+    text = data.decode(errors="replace")
+    tokens = re.split(r"(\\x1b\\[[0-9;?<>=]*[A-Za-z]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\))", text)
+    for token in tokens:
+        match = re.fullmatch(r"\\x1b\\[([0-9;?<>=]*)([A-Za-z])", token)
+        if match:
+            params, final = match.group(1).lstrip("?<>="), match.group(2)
+            numbers = [int(part) if part.isdigit() else 0 for part in params.split(";")] if params else []
+            if final == "H":
+                row = (numbers[0] if numbers else 1) - 1
+                col = (numbers[1] if len(numbers) > 1 else 1) - 1
+            elif final == "J":
+                grid = [[" "] * cols for _ in range(rows)]
+            continue
+        if token.startswith("\\x1b"):
+            continue
+        for char in token:
+            if char == "\\r":
+                col = 0
+            elif char == "\\n":
+                row = min(row + 1, rows - 1)
+            elif char.isprintable() and 0 <= row < rows and 0 <= col < cols:
+                grid[row][col] = char
+                col += 1
+    return "\\n".join("".join(line).rstrip() for line in grid)
+
+out = b""
+deadline = time.time() + 8
+while time.time() < deadline and b"Formatting" not in out:
+    out += drain(0.2)
+rows, cols = 24, 80
+for action in actions:
+    if action == "down":
+        os.write(fd, b"\\x1b[B")
+    elif action == "left":
+        os.write(fd, b"\\x1b[D")
+    elif action == "right":
+        os.write(fd, b"\\x1b[C")
+    elif action == "space":
+        os.write(fd, b" ")
+    elif action == "resize":
+        rows, cols = 30, 100
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        os.kill(pid, signal.SIGWINCH)
+    out += drain(0.35)
+os.write(fd, b"\\x03")
+time.sleep(0.1)
+try:
+    os.kill(pid, signal.SIGTERM)
+except ProcessLookupError:
+    pass
+print(render(out, rows, cols))
+`;
+  const { stdout } = await executeFile("python3", [
+    "-c",
+    script,
+    cwd,
+    resolve("dist/cli.js"),
+    projectName,
+    ...actions,
+  ]);
+  return stdout;
+}
 
 async function inspectCapabilities(project: string): Promise<CapabilityRow[]> {
   const packageJson = await readJson<{
@@ -1515,38 +1696,6 @@ async function inspectCapabilities(project: string): Promise<CapabilityRow[]> {
   ];
 }
 
-type CatalogFeature = (typeof featureCatalog)[number];
-
-function featureAnswers(selected: ReadonlySet<string>, confirmation?: "y" | "n"): string {
-  const answers: string[] = [];
-
-  const visit = (feature: CatalogFeature): void => {
-    const included = selected.has(feature.id);
-    answers.push(included ? "y" : "n");
-    if (!included) return;
-
-    for (const child of featureCatalog.filter(({ parent }) => parent === feature.id)) {
-      visit(child);
-    }
-  };
-
-  for (const feature of featureCatalog.filter(({ parent }) => parent === null)) visit(feature);
-  if (selected.has("ultracite") && !selected.has("oxlint") && !selected.has("eslint")) {
-    answers.push("");
-  }
-  if (confirmation !== undefined) answers.push(confirmation);
-  return answers.join("\n");
-}
-
-function featureInput(
-  selected: ReadonlySet<string>,
-  confirmation?: "y" | "n",
-  packageManager: "1" | "2" = "1",
-): string {
-  const skippedRatings = ["", "", "", ""];
-  return [packageManager, ...skippedRatings, featureAnswers(selected, confirmation)].join("\n");
-}
-
 async function expectFileToEqual(project: string, path: string, expected: string): Promise<void> {
   const actual = await readFile(join(project, path), "utf8");
   const normalize = (value: string): string =>
@@ -1589,29 +1738,6 @@ function requireState<T>(value: T | undefined, message: string): T {
     throw new Error(message);
   }
   return value;
-}
-
-async function runInteractive(
-  arguments_: readonly string[],
-  cwd: string,
-  input: string,
-): Promise<ProcessResult> {
-  return new Promise<ProcessResult>((resolvePromise, reject) => {
-    const child = spawn(process.execPath, arguments_, { cwd, stdio: ["pipe", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    child.once("error", reject);
-    child.once("close", (code) => {
-      resolvePromise({ code, stdout, stderr });
-    });
-    child.stdin.end(`${input}\n`);
-  });
 }
 
 async function runCommand(arguments_: readonly string[], cwd: string): Promise<ProcessResult> {

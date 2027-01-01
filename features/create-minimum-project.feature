@@ -323,3 +323,14 @@ Feature: Create an agent stack project
     And I choose Bun with Vite + React, Vitest, and the Oxc React Compiler
     Then the generated project's check script runs the Vite build and Vitest through Bun's package-script runner
     And installing dependencies and running the Bun Vite React project checks succeeds
+
+  Scenario: Configure a project on the one-screen OpenTUI
+    Given an empty workspace for a new project
+    When I open the interactive configurator for "screen-project" at 80x24
+    Then the configurator shows features, details, project name, package manager, preset, and ratings
+    And locked rows show why they are locked
+    When I close and open the Linting branch
+    And I toggle Formatting
+    And I scroll the feature tree
+    And I resize the terminal
+    Then the configurator still shows the feature tree
