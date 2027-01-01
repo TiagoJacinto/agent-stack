@@ -1,5 +1,29 @@
 # Changelog
 
+## [3.1.0](https://github.com/TiagoJacinto/agent-stack/compare/create-better-agent-stack-v3.0.0...create-better-agent-stack-v3.1.0) (2027-01-01)
+
+
+### Features
+
+* choose strictness and contents on a termcn configurator screen ([32825e6](https://github.com/TiagoJacinto/agent-stack/commit/32825e6f8c0125bcd7cf2d5b4f1e8b33f6e2b712))
+* combine strictness levels with Include presets ([7e79196](https://github.com/TiagoJacinto/agent-stack/commit/7e79196991605e8657f0c3d33f63c6b478ad0ff1))
+* combine strictness with Include presets on a termcn configurator ([bb448ae](https://github.com/TiagoJacinto/agent-stack/commit/bb448aebe1a6f3c2efff5f974a693a78eea89e19))
+
+
+### Bug Fixes
+
+* bound long notices and scroll overflowing details ([88d77c5](https://github.com/TiagoJacinto/agent-stack/commit/88d77c5dbab34f8906f17b7302af1c8675c3e1ed))
+* keep long directory notices within terminal layout ([6788748](https://github.com/TiagoJacinto/agent-stack/commit/6788748bef3f937397f18752826ab58e2671d0b6))
+* keep merge manager label readable ([76b9a11](https://github.com/TiagoJacinto/agent-stack/commit/76b9a110353745cf37e3246dc33cb7138ce8e66f))
+* keep rating removals and terminal feedback consistent ([d67f9c5](https://github.com/TiagoJacinto/agent-stack/commit/d67f9c54352af21429f256241f8d03a5c481e3fe))
+* preserve configurator choices and release policy ([681ee0c](https://github.com/TiagoJacinto/agent-stack/commit/681ee0ca5c0f5cb5936afa5519d5b9657e75b7b1))
+* preserve input and failure layout across review and resize ([8667020](https://github.com/TiagoJacinto/agent-stack/commit/8667020b5f80eec7e4cf789bdceae0766145599c))
+* refuse ambiguous merges, pack a Node 24 CLI, and fail check fast without pnpm ([9279d78](https://github.com/TiagoJacinto/agent-stack/commit/9279d78d754e2bfc842fb265c4f3b726098ed759))
+* stabilize configurator rendering and terminal handling ([a741b05](https://github.com/TiagoJacinto/agent-stack/commit/a741b055d5f141457ee45519d09f4ff086794025))
+* take the Minimum fixture agentStackVersion from package.json ([46f6ebf](https://github.com/TiagoJacinto/agent-stack/commit/46f6ebfaceb1826f538b41a3fb5f9b6c89ffbb94))
+* take the Minimum fixture agentStackVersion from package.json ([996a3cb](https://github.com/TiagoJacinto/agent-stack/commit/996a3cb689707a64d2dea97e521815682cb0bd94))
+* wrap failure output by terminal column width ([4c994a6](https://github.com/TiagoJacinto/agent-stack/commit/4c994a680783c881d56b636aa19cec442789bd7d))
+
 ## [3.0.0](https://github.com/TiagoJacinto/agent-stack/compare/create-better-agent-stack-v2.1.0...create-better-agent-stack-v3.0.0) (2027-01-01)
 
 
