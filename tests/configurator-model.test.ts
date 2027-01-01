@@ -4,6 +4,7 @@ import {
   catalogTree,
   lockReason,
   resolveConfiguratorSelection,
+  toggleConfiguratorChoice,
   toggleRequested,
 } from "../src/configurator-model.js";
 
@@ -40,5 +41,38 @@ describe("configurator model", () => {
     expect(selection.mode).toBe("features");
     expect(selection.features).toContain("github-actions");
     expect(selection.features).toContain("gitleaks");
+  });
+
+  it("swaps mutually exclusive React Compiler backends instead of throwing", () => {
+    const requested = toggleRequested(["vite-react", "react-compiler-babel"], "react-compiler-oxc");
+    expect(requested).toEqual(["vite-react", "react-compiler-oxc"]);
+    expect(() => catalogTree(requested, "pnpm")).not.toThrow();
+  });
+
+  it("adds Oxlint when Ultracite is selected without a linter", () => {
+    const selection = resolveConfiguratorSelection({
+      preset: undefined,
+      selected: ["ultracite"],
+      packageManager: "pnpm",
+      ratings: {},
+      without: [],
+    });
+    expect(selection.features).toContain("ultracite");
+    expect(selection.features).toContain("oxlint");
+  });
+
+  it("shows rating suggestions on the tree and lets them be declined", () => {
+    const tree = catalogTree([], "pnpm", { danger: 8 }, []);
+    const strictTypes = tree.find((node) => node.value === "strict-types");
+    expect(strictTypes?.checked).toBe(true);
+    const declined = toggleConfiguratorChoice({
+      selected: [],
+      declined: [],
+      ratings: { danger: 8 },
+      id: "strict-types",
+    });
+    expect(declined.declined).toContain("strict-types");
+    const after = catalogTree(declined.selected, "pnpm", { danger: 8 }, declined.declined);
+    expect(after.find((node) => node.value === "strict-types")?.checked).toBe(false);
   });
 });

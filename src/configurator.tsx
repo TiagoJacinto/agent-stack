@@ -1,6 +1,6 @@
 /* @jsxImportSource @opentui/react */
 import { createCliRenderer } from "@opentui/core";
-import { createRoot, useKeyboard, useTerminalDimensions } from "@opentui/react";
+import { createRoot, useKeyboard, usePaste, useTerminalDimensions } from "@opentui/react";
 import { useMemo, useState } from "react";
 
 import {
@@ -21,7 +21,8 @@ import {
   packageManagers,
   ratingNames,
   resolveConfiguratorSelection,
-  toggleRequested,
+  suggestedFeatures,
+  toggleConfiguratorChoice,
   type OptionalFeatureId,
   type PackageManager,
   type Preset,
@@ -47,9 +48,12 @@ export interface ConfiguratorResult {
   readonly targetDirectory: string;
   readonly selection: FeatureSelection;
   readonly ratings: Ratings;
+  readonly declined: readonly SuggestionId[];
 }
 
 type FocusField = "tree" | "name" | "package-manager" | "preset" | RatingName;
+
+const emptyRatings: Ratings = {};
 
 const focusOrder: readonly FocusField[] = [
   "tree",
@@ -120,20 +124,29 @@ function ConfiguratorApp({
     return [...new Set(options.features)];
   });
   const [ratings, setRatings] = useState<Ratings>({ ...options.ratings });
+  const [declined, setDeclined] = useState<SuggestionId[]>([...options.without]);
   const [cursorId, setCursorId] = useState<OptionalFeatureId | "core-typescript" | "core-pm">(
     "core-typescript",
   );
   const [error, setError] = useState<string | undefined>();
   const [warningAccepted, setWarningAccepted] = useState(false);
 
-  const tree = useMemo(() => catalogTree(selected, packageManager), [selected, packageManager]);
-  const details = featureDetails(cursorId, selected, packageManager);
+  const treeRatings = preset === undefined ? ratings : emptyRatings;
+  const tree = useMemo(
+    () => catalogTree(selected, packageManager, treeRatings, declined),
+    [selected, packageManager, treeRatings, declined],
+  );
+  const details = featureDetails(
+    cursorId,
+    [...selected, ...suggestedFeatures(treeRatings, declined)],
+    packageManager,
+  );
   const selection = resolveConfiguratorSelection({
     preset,
     selected,
     packageManager,
-    ratings,
-    without: options.without,
+    ratings: treeRatings,
+    without: declined,
   });
   const warnings = selectionWarnings(selection);
   const treeHeight = Math.max(4, height - 10);
@@ -143,6 +156,7 @@ function ConfiguratorApp({
     setPreset(next);
     if (next !== undefined) {
       setSelected([...presetSelection(next, packageManager).requested]);
+      setRatings({});
     }
   };
 
@@ -176,7 +190,8 @@ function ConfiguratorApp({
     onFinish({
       targetDirectory: projectName,
       selection: resolved,
-      ratings,
+      ratings: preset === undefined ? ratings : {},
+      declined,
     });
   };
 
@@ -227,8 +242,9 @@ function ConfiguratorApp({
         setName((current) => current.slice(0, -1));
         return;
       }
-      if (key.name.length === 1 && !key.ctrl && !key.meta) {
-        setName((current) => current + key.name);
+      const typed = typedCharacter(key);
+      if (typed !== undefined) {
+        setName((current) => current + typed);
       }
       return;
     }
@@ -238,7 +254,7 @@ function ConfiguratorApp({
         setPackageManager((current) => cycleValue(packageManagers, current, direction));
       } else if (focus === "preset") {
         applyPreset(cyclePreset(preset, direction));
-      } else if (ratingNames.includes(focus as RatingName)) {
+      } else if (preset === undefined && ratingNames.includes(focus as RatingName)) {
         const rating = focus as RatingName;
         setRatings((current) => ({
           ...current,
@@ -246,6 +262,12 @@ function ConfiguratorApp({
         }));
       }
     }
+  });
+
+  usePaste((event) => {
+    if (focus !== "name" || page !== "configure") return;
+    const pasted = new TextDecoder().decode(event.bytes).replace(/[\r\n]/g, "");
+    if (pasted.length > 0) setName((current) => current + pasted);
   });
 
   if (page === "review") {
@@ -324,10 +346,18 @@ function ConfiguratorApp({
               focused={focus === "tree"}
               expandedByDefault
               height={treeHeight}
+              width={Math.max(16, width - detailsWidth - 4)}
               onToggle={(value) => {
                 if (value === "core-typescript" || value === "core-pm") return;
                 setPreset(undefined);
-                setSelected((current) => toggleRequested(current, value));
+                const next = toggleConfiguratorChoice({
+                  selected,
+                  declined,
+                  ratings: treeRatings,
+                  id: value,
+                });
+                setSelected(next.selected);
+                setDeclined(next.declined);
               }}
               onCursor={(value) => setCursorId(value)}
             />
@@ -346,8 +376,23 @@ function ConfiguratorApp({
         </box>
       </box>
       <text>
-        Selected: {selected.length} Dependencies update live Locked rows show why they stay on
+        Selected: {selection.features.length} Dependencies update live Locked rows show why they
+        stay on
       </text>
     </box>
   );
+}
+
+function typedCharacter(key: {
+  readonly name: string;
+  readonly sequence: string;
+  readonly ctrl: boolean;
+  readonly meta: boolean;
+}): string | undefined {
+  if (key.ctrl || key.meta) return undefined;
+  if (key.sequence.length === 1 && key.sequence >= " " && key.sequence !== "\x7f") {
+    return key.sequence;
+  }
+  if (key.name.length === 1) return key.name;
+  return undefined;
 }

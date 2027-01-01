@@ -3,6 +3,7 @@ import {
   createFeatureSelection,
   featureCatalog,
   interactiveSelectionState,
+  linterFeatures,
   packageManagers,
   presetSelection,
   presets,
@@ -18,6 +19,7 @@ import {
   suggestions,
   type RatingName,
   type Ratings,
+  type Suggestion,
   type SuggestionId,
 } from "./ratings.js";
 import type { TreeSelectNode } from "./opentui/tree-select.js";
@@ -60,15 +62,18 @@ export function lockReason(
 export function catalogTree(
   requested: readonly OptionalFeatureId[],
   packageManager: PackageManager,
+  ratings: Ratings = {},
+  without: readonly SuggestionId[] = [],
 ): CatalogTreeNode[] {
-  const resolved = createFeatureSelection(requested, packageManager).features;
-  const state = interactiveSelectionState(requested);
+  const effective = effectiveRequested(requested, ratings, without);
+  const resolved = resolvedFeatures(effective, packageManager);
+  const state = interactiveSelectionState(effective);
   const childrenOf = (parent: string | null): CatalogTreeNode[] =>
     featureCatalog
       .filter((feature) => feature.parent === parent)
       .map((feature) => {
         const locked = state[feature.id]?.locked === true;
-        const reason = locked ? lockReason(feature.id, requested) : undefined;
+        const reason = locked ? lockReason(feature.id, effective) : undefined;
         return {
           value: feature.id,
           featureId: feature.id,
@@ -108,7 +113,38 @@ export function toggleRequested(
 ): OptionalFeatureId[] {
   const state = interactiveSelectionState(requested)[id];
   if (state.locked) return [...requested];
-  return requested.includes(id) ? requested.filter((item) => item !== id) : [...requested, id];
+  if (requested.includes(id)) return requested.filter((item) => item !== id);
+  return [...withoutChoiceGroupPeers(requested, id), id];
+}
+
+export function toggleConfiguratorChoice(options: {
+  readonly selected: readonly OptionalFeatureId[];
+  readonly declined: readonly SuggestionId[];
+  readonly ratings: Ratings;
+  readonly id: OptionalFeatureId;
+}): { selected: OptionalFeatureId[]; declined: SuggestionId[] } {
+  const effective = effectiveRequested(options.selected, options.ratings, options.declined);
+  const state = interactiveSelectionState(effective)[options.id];
+  if (state.locked) {
+    return { selected: [...options.selected], declined: [...options.declined] };
+  }
+  const included =
+    options.selected.includes(options.id) ||
+    suggestedFeatures(options.ratings, options.declined).includes(options.id);
+  if (included) {
+    return {
+      selected: options.selected.filter((item) => item !== options.id),
+      declined: [
+        ...new Set([...options.declined, ...suggestionIdsForFeature(options.ratings, options.id)]),
+      ],
+    };
+  }
+  return {
+    selected: [...withoutChoiceGroupPeers(options.selected, options.id), options.id],
+    declined: options.declined.filter(
+      (id) => !suggestionIdsForFeature(options.ratings, options.id).includes(id),
+    ),
+  };
 }
 
 export function suggestedFeatures(
@@ -131,10 +167,16 @@ export function resolveConfiguratorSelection(options: {
   if (options.preset !== undefined) {
     return presetSelection(options.preset, options.packageManager);
   }
-  return createFeatureSelection(
-    [...options.selected, ...suggestedFeatures(options.ratings, options.without)],
-    options.packageManager,
-  );
+  const requested = effectiveRequested(options.selected, options.ratings, options.without);
+  const selection = createFeatureSelection(requested, options.packageManager);
+  if (requested.includes("ultracite") && !hasSelectedLinter(requested)) {
+    const withDefaultBackend = createFeatureSelection(
+      [...requested, "oxlint"],
+      options.packageManager,
+    );
+    return { ...withDefaultBackend, requested: selection.requested };
+  }
+  return selection;
 }
 
 export function cycleValue<T>(values: readonly T[], current: T, direction: number): T {
@@ -182,7 +224,7 @@ export function featureDetails(
   const feature = featureCatalog.find((entry) => entry.id === id);
   if (feature === undefined) return [id];
   const state = interactiveSelectionState(requested)[id];
-  const resolved = createFeatureSelection(requested, packageManager).features;
+  const resolved = resolvedFeatures(requested, packageManager);
   const reason = lockReason(id, requested);
   return [
     feature.label,
@@ -195,6 +237,56 @@ export function featureDetails(
     state.locked ? `locked: ${reason ?? "required"}` : "space toggles this row",
     state.incompatible ? "incompatible with the current selection" : "compatible",
   ];
+}
+
+function effectiveRequested(
+  selected: readonly OptionalFeatureId[],
+  ratings: Ratings,
+  without: readonly SuggestionId[],
+): OptionalFeatureId[] {
+  return [...new Set([...selected, ...suggestedFeatures(ratings, without)])];
+}
+
+function resolvedFeatures(
+  requested: readonly OptionalFeatureId[],
+  packageManager: PackageManager,
+): readonly string[] {
+  try {
+    return createFeatureSelection(requested, packageManager).features;
+  } catch {
+    return requested;
+  }
+}
+
+function withoutChoiceGroupPeers(
+  requested: readonly OptionalFeatureId[],
+  id: OptionalFeatureId,
+): OptionalFeatureId[] {
+  const group = choiceGroupOf(id);
+  if (group === undefined) return [...requested];
+  return requested.filter((item) => choiceGroupOf(item) !== group);
+}
+
+function choiceGroupOf(id: OptionalFeatureId): string | undefined {
+  const node = featureCatalog.find((feature) => feature.id === id);
+  return node !== undefined && "choiceGroup" in node ? node.choiceGroup : undefined;
+}
+
+function hasSelectedLinter(selected: readonly OptionalFeatureId[]): boolean {
+  return linterFeatures.some((linter) => selected.includes(linter));
+}
+
+function suggestionIdsForFeature(ratings: Ratings, id: OptionalFeatureId): SuggestionId[] {
+  return suggestions(ratings)
+    .filter((suggestion) => featureForSuggestion(suggestion) === id)
+    .map((suggestion) => suggestion.id);
+}
+
+function featureForSuggestion(suggestion: Suggestion): OptionalFeatureId | undefined {
+  const id = isInstruction(suggestion.id) ? "agent-context" : suggestion.id;
+  return featureCatalog.some((feature) => feature.id === id)
+    ? (id as OptionalFeatureId)
+    : undefined;
 }
 
 export { packageManagers, presets, ratingNames };

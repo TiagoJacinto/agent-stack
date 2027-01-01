@@ -86,6 +86,8 @@ async function main(): Promise<void> {
     return;
   }
   let options = parseArguments(process.argv.slice(2));
+  if (options.preset !== undefined) selectPreset(options.preset, options.packageManager);
+  if (options.packageManager !== undefined) selectPackageManager(options.packageManager);
   const preselectedFeatures =
     options.features === undefined ? [] : parseFeatureList(options.features);
   if (
@@ -97,6 +99,9 @@ async function main(): Promise<void> {
       options.without.length > 0)
   ) {
     options = { ...options, nonInteractive: true };
+  }
+  if (options.command === "create" && options.name === undefined && options.nonInteractive) {
+    throw new Error("--name is required when creating a project non-interactively.");
   }
   // Interactively, an unrated rating can still be answered, unless a preset skips the questions.
   const unasked =
@@ -162,7 +167,7 @@ async function main(): Promise<void> {
           throw new Error("Project directory is required.");
         }
       }
-      declined = new Set(options.without);
+      declined = new Set(configured.declined);
       selection = requestedSelection;
     }
     const rating = ratingRecord(ratings, selection.features, declined);
@@ -188,10 +193,14 @@ async function main(): Promise<void> {
       stdout.write(`Suggestions from project ratings:\n${report.join("\n")}\n`);
     }
     await installAndCheck(result.directory, selection.packageManager);
-    const recreate =
-      selection.mode === "preset"
-        ? `create-better-agent-stack ${options.command} ${options.command === "merge" ? targetDirectory : `--name ${projectName ?? targetDirectory.split("/").at(-1)}`} --preset ${selection.preset} --package-manager ${selection.packageManager}`
-        : `create-better-agent-stack ${options.command} ${options.command === "merge" ? targetDirectory : `--name ${projectName ?? targetDirectory.split("/").at(-1)}`} --features ${selection.requested.join(",") || "none"} --package-manager ${selection.packageManager}`;
+    const recreate = recreateCommand({
+      command: options.command,
+      targetDirectory,
+      projectName,
+      selection,
+      ratings,
+      declined,
+    });
     stdout.write(
       `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} (${result.files.length} files).\n` +
         result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("") +
@@ -316,13 +325,7 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
         `Unexpected destination "${targetDirectory}"; use --name instead of a destination.`,
       );
     }
-    const impliedNonInteractive =
-      nonInteractive ||
-      preset !== undefined ||
-      features !== undefined ||
-      Object.keys(ratings).length > 0 ||
-      without.length > 0;
-    if (name === undefined && impliedNonInteractive) {
+    if (name === undefined && nonInteractive) {
       throw new Error("--name is required when creating a project non-interactively.");
     }
     if (name !== undefined) validateProjectName(name);
@@ -454,6 +457,40 @@ function selectPackageManager(value?: string): PackageManager {
 
 function capitalize(value: string): string {
   return `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
+}
+
+function recreateCommand(options: {
+  readonly command: "create" | "merge";
+  readonly targetDirectory: string;
+  readonly projectName: string | undefined;
+  readonly selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>;
+  readonly ratings: Ratings;
+  readonly declined: ReadonlySet<SuggestionId>;
+}): string {
+  const target =
+    options.command === "merge"
+      ? shellQuote(options.targetDirectory)
+      : `--name ${shellQuote(options.projectName ?? options.targetDirectory.split("/").at(-1) ?? "my-project")}`;
+  const parts = ["create-better-agent-stack", options.command, target];
+  if (options.selection.mode === "preset") {
+    parts.push(`--preset ${options.selection.preset}`);
+  } else {
+    parts.push(`--features ${options.selection.requested.join(",") || "none"}`);
+    for (const name of ratingNames) {
+      const value = options.ratings[name];
+      if (value !== undefined) parts.push(`--${name} ${value}`);
+    }
+    if (options.declined.size > 0) {
+      parts.push(`--without ${[...options.declined].join(",")}`);
+    }
+  }
+  parts.push(`--package-manager ${options.selection.packageManager}`);
+  return parts.join(" ");
+}
+
+function shellQuote(value: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 function parseFeatureList(value: string): OptionalFeatureId[] {

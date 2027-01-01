@@ -18,7 +18,7 @@
   },
   "scripts": {
     "dev": "tsx src/cli.ts",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && mkdir -p dist/opentui && cp src/opentui/LICENSE dist/opentui/LICENSE",
     "prepack": "npm run build",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",

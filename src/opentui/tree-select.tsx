@@ -31,6 +31,7 @@ export interface TreeSelectProps<T = string> {
   expandedByDefault?: boolean;
   focused?: boolean;
   height?: number;
+  width?: number;
 }
 
 interface FlatNode<T> {
@@ -98,6 +99,7 @@ export const TreeSelect = <T = string>({
   expandedByDefault = true,
   focused = true,
   height,
+  width,
 }: TreeSelectProps<T>) => {
   const theme = useTheme();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -194,10 +196,15 @@ export const TreeSelect = <T = string>({
           isSelected,
           theme,
         );
-        const content = `${isCursor ? ">" : " "} ${prefix}${branch}${mark} ${item.node.label}${lock}`;
+        const content = truncateRow(
+          `${isCursor ? ">" : " "} ${prefix}${branch}${mark} ${item.node.label}${lock}`,
+          width,
+        );
         return (
           <box
             key={`${item.path}-${idx}`}
+            height={1}
+            flexShrink={0}
             onMouseDown={() => {
               setCursor(idx);
               if (!item.node.locked) onToggle?.(item.node.value);
@@ -215,3 +222,9 @@ export const TreeSelect = <T = string>({
     </box>
   );
 };
+
+function truncateRow(content: string, width: number | undefined): string {
+  if (width === undefined || content.length <= width) return content;
+  if (width <= 1) return content.slice(0, width);
+  return `${content.slice(0, width - 1)}…`;
+}

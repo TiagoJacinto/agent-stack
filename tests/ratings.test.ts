@@ -294,6 +294,8 @@ describe("rating options", () => {
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("- typed-errors: declined (danger 8)");
     expect(result.stdout).toContain("- strict-types: added (danger 8)");
+    expect(result.stdout).toContain("--danger 8");
+    expect(result.stdout).toContain("--without typed-errors");
     expect(result.stdout).toContain(
       "- independent review: added (danger 8), an agent instruction that no check enforces",
     );
