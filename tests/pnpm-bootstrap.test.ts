@@ -343,7 +343,7 @@ describe("missing pnpm and failed install", () => {
         const reviewed = await runMergePty(workspace, ["enter"], ["merge", "proj"]);
         expect(reviewed.alive, reviewed.screen).toBe(true);
         expect(reviewed.screen).toContain("Review and merge");
-        expect(reviewed.screen).toContain("Package manager: auto (bun)");
+        expect(reviewed.screen).toMatch(/Manager\s+auto \(bun\)/);
         expect(reviewed.screen).not.toContain("typescript-node-pnpm");
       } finally {
         await rm(workspace, { recursive: true, force: true });

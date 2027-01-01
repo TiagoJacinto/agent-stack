@@ -219,8 +219,10 @@ export const TreeSelect = <T = string>({
           isSelected,
           theme,
         );
+        const name = `${focused && isCursor ? "›" : " "} ${prefix}${branch}${mark} ${item.node.label}`;
+        const originColumn = Math.max(name.length, (width ?? 48) - 20);
         const content = truncateRow(
-          `${focused && isCursor ? "›" : " "} ${prefix}${branch}${mark} ${item.node.label}${lock}${origin}`,
+          `${origin ? name.padEnd(originColumn) : name}${origin}${lock}`,
           width,
         );
         return (

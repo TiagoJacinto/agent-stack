@@ -5,6 +5,8 @@ Exit 0 only when every check passes. Numbers refer to requirements/cli-ux.md.
 """
 import concurrent.futures
 import json
+import os
+import shlex
 import pathlib
 import re
 import shutil
@@ -20,13 +22,15 @@ CURSOR = re.compile(r"^│?\s?[>›] ", re.M)
 
 
 class Screen:
-    def __init__(self, cols, rows, prepare=None, args="create"):
+    def __init__(self, cols, rows, prepare=None, args="create", isolated_path=False):
         self.cwd = pathlib.Path(tempfile.mkdtemp(prefix="screen-check-"))
         if prepare:
             prepare(self.cwd)
         self.socket = f"sc-{uuid.uuid4().hex[:8]}"
+        path = "/usr/bin:/bin" if isolated_path else "$PATH"
+        bun = shutil.which("bun")
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "u", "-x", str(cols), "-y", str(rows),
-                  "-c", str(self.cwd), f"PATH='{self.cwd}':$PATH bun '{CLI}' {args}; echo EXIT=$?; sleep 120")
+                  "-c", str(self.cwd), f"PATH='{self.cwd}':{path} '{bun}' '{CLI}' {args}; echo EXIT=$?; sleep 120")
         self.wait(lambda text: "Formatting" in text or "EXIT=" in text, 15)
 
     def tmux(self, *args):
@@ -96,14 +100,20 @@ def existing_folder(name, args):
         return "not empty" in text, "existing folder reported before any choice", text
 
 
-def review_keeps_place():
+def review_keeps_place(cols=80, rows=24):
     row = lambda text: next((line for line in text.splitlines() if CURSOR.match(line)), "")
-    with Screen(80, 24) as s:
-        s.keys("Down", "Down", "Down", "Down", "Down")
-        before = row(s.text())
-        s.keys("Enter", "Escape", pause=0.6)
-        after = row(s.text())
-        return bool(before) and before == after, f"{before!r} then {after!r}", s.text()
+    with Screen(cols, rows) as s:
+        s.keys("Down", "Down", "Down", "Down", "Space", "Down", "Space", "Up", "Left", pause=0.1)
+        before_text = s.text()
+        before = row(before_text)
+        s.keys("Enter", "Escape", pause=0.5)
+        after_text = s.text()
+        after = row(after_text)
+        s.keys("Right", pause=0.2)
+        opened = s.text()
+        ok = bool(before) and before == after and "[✓] Linting" in after_text
+        ok = ok and "[✓] Anti-slop" not in after_text and "[✓] Anti-slop" in opened
+        return ok, f"cursor, selection and closed branch preserved: {before!r} then {after!r}", opened
 
 
 def progress():
@@ -122,48 +132,58 @@ def presets_combine():
         return both, "Medium stays selected when Control plane is added", text
 
 
-def escape_keeps_changes():
-    with Screen(80, 24) as s:
-        s.keys("Right", "Escape", pause=0.5)
-        return not s.wait(lambda text: "EXIT=" in text, 1.5), "Esc does not discard a change silently", s.text()
+def escape_keeps_changes(cols=80, rows=24):
+    with Screen(cols, rows) as s:
+        s.keys("Right", "Escape", pause=0.25)
+        warning = s.text()
+        s.keys("Down", "Escape", pause=0.25)
+        return "Esc again" in warning and not s.wait(lambda text: "EXIT=" in text, 1), "Esc warns again after another key", warning + "\n" + s.text()
 
 
-def ctrl_c():
-    with Screen(80, 24) as s:
+def ctrl_c(cols=80, rows=24):
+    with Screen(cols, rows) as s:
         s.keys("C-c")
         return s.wait(lambda text: "EXIT=" in text, 5), "Ctrl+C exits", s.text()
 
 
 def no_stray_codes(cols, rows):
     with Screen(cols, rows) as s:
-        text = s.text()
-        return "0;1820t" not in text and "10t" not in text, "no stray terminal codes", text
+        frames = [s.text()]
+        s.keys("Down", "Down", "Down", "Down", "Space", "Left", "Right", pause=0.1)
+        frames.append(s.text())
+        s.tmux("resize-window", "-t", "u", "-x", str(cols + 1), "-y", str(rows + 1))
+        time.sleep(0.3)
+        frames.append(s.text())
+        s.tmux("resize-window", "-t", "u", "-x", str(cols), "-y", str(rows))
+        time.sleep(0.3)
+        frames.append(s.text())
+        text = "\n".join(frames)
+        return "0;1820t" not in text and "10t" not in text, "no stray codes after keys and resize", text
 
 
 def hidden_rows(cols, rows):
-    with Screen(cols, rows) as s:
-        text = s.text()
-        feature_rows = [line for line in text.splitlines() if "[ ]" in line or "[✓]" in line]
-        blanks_among_items = False
-        seen_item = False
-        trailing_blank = False
-        for line in text.splitlines():
-            if not line.startswith("│"):
-                continue
-            body = line.split("││")[0]
-            empty = body.strip("│ █") == ""
-            if "[ ]" in line or "[✓]" in line:
-                if trailing_blank:
-                    blanks_among_items = True
-                seen_item = True
-                trailing_blank = False
-            elif seen_item and empty:
-                trailing_blank = True
-        more_needed = any(line.startswith("↓") or line.startswith("↑") for line in text.splitlines())
-        ok = not blanks_among_items and len(feature_rows) > 0
-        if more_needed:
-            ok = ok and ("more" in text)
-        return ok, "hidden rows are announced and the list has no blank rows", text
+    with Screen(cols, rows, args="create --preset maximum,control-plane,ui-kit,browser-tests") as s:
+        initial = s.text()
+        if rows > 24:
+            # All 33 features fit at 181x49. Reduce height to exercise overflow,
+            # then restore it and check the requested full-size layout.
+            s.tmux("resize-window", "-t", "u", "-x", str(cols), "-y", "24")
+            time.sleep(0.3)
+        top = s.text()
+        s.keys("Down", "Down", "Down", *(["Down"] * 18), pause=0.04)
+        middle = s.text()
+        s.keys(*(["Down"] * 45), pause=0.04)
+        bottom = s.text()
+        s.tmux("resize-window", "-t", "u", "-x", str(cols), "-y", str(rows))
+        time.sleep(0.3)
+        restored = s.text()
+        up = lambda text: re.search(r"↑\s+\d+\s+more", text) is not None
+        down = lambda text: re.search(r"↓\s+\d+\s+more", text) is not None
+        ok = down(top) and up(middle) and down(middle) and up(bottom)
+        for text in (top, middle):
+            lines = [line.split("││")[0] for line in text.splitlines() if "││" in line]
+            ok = ok and all("[ ]" in line or "[✓]" in line for line in lines)
+        return ok and "Features" in restored, "overflow above and below is announced without blank rows", "\n---\n".join((initial, top, middle, bottom, restored))
 
 
 def preset_descriptions(cols, rows):
@@ -213,12 +233,7 @@ def change_keeps_preset(cols, rows):
 
 
 def failure_screen():
-    with Screen(80, 24, args="create --name shown --package-manager pnpm") as s:
-        s.keys("Enter", pause=0.4)
-        s.keys("Enter", pause=0)
-        seen = s.wait(lambda text: "Installing" in text or "installing failed" in text or "Created" in text or "EXIT=" in text, 20)
-        text = s.text()
-        return seen, "progress or failure stays on screen while work happens", text
+    return failure_stage(80, 24, "install")
 
 
 def retained_choices(cols, rows):
@@ -326,6 +341,80 @@ def create_from_screen(cols, rows):
         return ok, "screen selections create the reviewed project and print a summary", review + "\n" + text
 
 
+def navigate_feature(s, label):
+    for _ in range(50):
+        text = s.text()
+        if re.search(r"[›>] .*\[.\] " + re.escape(label), text):
+            return text
+        s.keys("Down", pause=0.045)
+    return s.text()
+
+
+def rating_removal(cols, rows, preset, toggle_twice):
+    with Screen(cols, rows, fake_manager(""), f"create --preset {preset}" if preset else "create") as s:
+        s.keys("Down", "Down", "Down", pause=0.12)
+        before = navigate_feature(s, "Strict types")
+        s.keys(*(["Space"] * (2 if toggle_twice else 1)), pause=0.12)
+        s.keys(*(["Tab"] * 5), *(["Space"] * 4), "Tab", pause=0.12)
+        text = s.text()
+        row = next((line for line in text.splitlines() if "Strict types" in line and "[" in line), "")
+        s.keys("Enter", pause=0.15)
+        review = s.text()
+        s.keys("Enter", pause=0.1)
+        finished = s.wait(lambda t: "EXIT=" in t, 15)
+        output = s.text()
+        manifest = s.cwd / "my-project/.agent-stack/manifest.json"
+        data = json.loads(manifest.read_text()) if manifest.exists() else {}
+        ok = "Strict types" in before and "[ ]" in row and "removed" in row
+        ok = ok and "without Strict types" in review and "strict-types" not in data.get("features", [])
+        compact = output.replace("\n", "")
+        ok = ok and "--without strict-types" in compact and finished and "EXIT=0" in output
+        if ok and "Recreate: " in compact:
+            command = shlex.split(compact.split("Recreate: ", 1)[1].split("EXIT=", 1)[0].strip())
+            command[command.index("--name") + 1] = "recreated"
+            recreated = subprocess.run(["node", str(CLI), *command[1:]], cwd=s.cwd, env={**os.environ, "PATH": f"{s.cwd}:" + os.environ.get("PATH", "")}, capture_output=True, text=True, timeout=30)
+            result_file = s.cwd / "recreated/.agent-stack/manifest.json"
+            result = json.loads(result_file.read_text()) if result_file.exists() else {}
+            ok = recreated.returncode == 0 and result.get("features") == data.get("features")
+            output += "\nRecreate exit " + str(recreated.returncode) + "\n" + recreated.stderr
+        return ok, "rating preserves a removal in screen, project and recreate command", text + "\n" + review + "\n" + output
+
+
+def edit_name_middle(cols, rows):
+    with Screen(cols, rows) as s:
+        s.keys("Up", "Up", "Left", "Left", "Left", "x", "y", pause=0.12)
+        text = s.text()
+        return "my-projxyect" in text, "typing in the middle preserves the cursor", text
+
+
+def long_failure(cols, rows):
+    def prepare(cwd):
+        script = cwd / "pnpm"
+        script.write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 60 ]; do echo noise-line-$i; i=$((i+1)); done\necho REAL-ERROR >&2\nexit 1\n")
+        script.chmod(0o755)
+    with Screen(cols, rows, prepare, "create --name app") as s:
+        s.keys("Enter", "Enter", pause=0.2)
+        seen = s.wait(lambda text: "installing failed" in text, 15)
+        text = s.text()
+        return seen and "REAL-ERROR" in text and "To finish:" in text, "failure shows the final error and recovery commands", text
+
+
+def missing_pnpm(cols, rows):
+    with Screen(cols, rows, args="create --name app", isolated_path=True) as s:
+        s.keys("Enter", "Enter", pause=0.2)
+        seen = s.wait(lambda text: "installing failed" in text, 15)
+        text = s.text()
+        return seen and "npm install -g pnpm@10.11.0" in text and text.count("finish:") == 1, "missing pnpm has one complete set of recovery steps", text
+
+
+def vite_origin(cols, rows):
+    removed = ",".join("control-plane-" + name for name in ("overview", "health", "configuration", "operations", "diagnostics", "self-test"))
+    with Screen(cols, rows, args=f"create --preset control-plane --without control-plane-template,{removed}") as s:
+        s.keys("Enter", pause=0.2)
+        text = s.text()
+        return "Vite + React for" not in text and "Vite + React" in text, "preset origin has a real dependent", text
+
+
 CHECKS = {
     "1 one cursor 80x24": lambda: one_cursor(80, 24),
     "1 one cursor 181x49": lambda: one_cursor(181, 49),
@@ -358,7 +447,10 @@ CHECKS = {
     "failure screen": failure_screen,
     **{f"{name} {cols}x{rows}": (lambda fn=fn, cols=cols, rows=rows: fn(cols, rows))
        for cols, rows in ((80, 24), (181, 49))
-       for name, fn in (("18-20 choices retained", retained_choices),
+       for name, fn in (("3 ctrl+c", ctrl_c),
+                        ("11 review keeps place", review_keeps_place),
+                        ("12 esc keeps changes", escape_keeps_changes),
+                        ("18-20 choices retained", retained_choices),
                         ("8 required feature", required_cannot_be_removed),
                         ("19 review origins", origins_in_review),
                         ("1 shrinking list cursor", shrinking_list_keeps_cursor),
@@ -366,7 +458,14 @@ CHECKS = {
                         ("13 installation failure", lambda c,r: failure_stage(c,r,"install")),
                         ("13 check failure", lambda c,r: failure_stage(c,r,"check")),
                         ("3 cancel installation", cancel_stops_work),
-                        ("18 screen creates choices", create_from_screen))},
+                        ("18 screen creates choices", create_from_screen),
+                        ("18 removed rating no preset", lambda c,r: rating_removal(c,r,"",True)),
+                        ("18 removed rating Medium", lambda c,r: rating_removal(c,r,"medium",False)),
+                        ("18 removed rating Minimum", lambda c,r: rating_removal(c,r,"minimum",True)),
+                        ("1 editing name", edit_name_middle),
+                        ("13 long failure", long_failure),
+                        ("13 missing pnpm", missing_pnpm),
+                        ("19 vite origin", vite_origin))},
 }
 
 
@@ -379,8 +478,12 @@ def run(item):
     return ok, f"{'PASS' if ok else 'FAIL'} {name}: {reason}", screen
 
 
+only = sys.argv[3] if len(sys.argv) > 3 else None
+checks = CHECKS.items() if only is None else [(name, check) for name, check in CHECKS.items() if name == only]
+if only is not None and not checks:
+    raise SystemExit(f"Unknown check: {only}")
 with concurrent.futures.ThreadPoolExecutor(3) as pool:
-    results = list(pool.map(run, CHECKS.items()))
+    results = list(pool.map(run, checks))
 EVIDENCE.write_text("\n\n".join(f"{line}\n{screen}" for _, line, screen in results))
 print("\n".join(line for _, line, _ in results))
 sys.exit(0 if all(ok for ok, _, _ in results) else 1)

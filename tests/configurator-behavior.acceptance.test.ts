@@ -1,0 +1,90 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { describeFeature, loadFeature } from "@amiceli/vitest-cucumber";
+import { expect } from "vitest";
+
+const feature = await loadFeature("features/configurator-behavior.feature");
+const execute = promisify(execFile);
+const scenarios = [
+  [
+    "Stop from the configurator",
+    "I press Ctrl+C in the terminal",
+    "the configurator exits and restores the terminal",
+    ["3 ctrl+c 80x24", "3 ctrl+c 181x49"],
+  ],
+  [
+    "See hidden feature rows",
+    "I scroll and resize the feature list",
+    "hidden rows above and below are announced without blank rows",
+    ["4 hidden rows 80x24", "4 hidden rows 181x49"],
+  ],
+  [
+    "Understand rating suggestions",
+    "I focus the danger rating",
+    "the screen describes its suggestions",
+    ["9 high rating help 80x24", "9 high rating help 181x49"],
+  ],
+  [
+    "Return from review",
+    "I open review and return to the feature list",
+    "my position and choices remain",
+    ["11 review keeps place 80x24", "11 review keeps place 181x49"],
+  ],
+  [
+    "Confirm before discarding choices",
+    "I change a choice and press Escape",
+    "the configurator warns before discarding it",
+    ["12 esc keeps changes 80x24", "12 esc keeps changes 181x49"],
+  ],
+  [
+    "Follow installation progress",
+    "I create a project from review",
+    "the screen identifies the running installation",
+    ["13 progress shown"],
+  ],
+  [
+    "Understand a failed project check",
+    "the generated project check fails",
+    "the failure screen identifies the failed stage and lets me exit",
+    ["13 check failure 80x24", "13 check failure 181x49"],
+  ],
+] as const;
+
+describeFeature(feature, ({ Scenario, AfterEachScenario }) => {
+  let workspace = "";
+  let output = "";
+  AfterEachScenario(async () => {
+    if (workspace) await rm(workspace, { recursive: true, force: true });
+  });
+  for (const [name, action, result, checks] of scenarios) {
+    Scenario(name, ({ Given, When, Then }) => {
+      Given("the built configurator is available", async () => {
+        workspace = await mkdtemp(join(tmpdir(), "configurator-scenario-"));
+      });
+      When(action, async () => {
+        const results = await Promise.all(
+          checks.map((check, index) =>
+            execute(
+              "python3",
+              [
+                "-I",
+                resolve("docs/agents/verification/screen_check.py"),
+                ".",
+                join(workspace, `${index}.txt`),
+                check,
+              ],
+              { timeout: 45_000 },
+            ),
+          ),
+        );
+        output = results.map((item) => item.stdout).join("\n");
+      });
+      Then(result, () => {
+        expect(output.match(/^PASS /gm)).toHaveLength(checks.length);
+      });
+    });
+  }
+});

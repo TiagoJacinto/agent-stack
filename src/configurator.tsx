@@ -232,6 +232,7 @@ function ConfiguratorApp({
     return () => clearInterval(timer);
   }, [page]);
   const elapsed = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  const [failureOffset, setFailureOffset] = useState(0);
   const [failure, setFailure] = useState<string | undefined>();
   const [mergeInspection, setMergeInspection] = useState<MergePackageManagerInspection | undefined>(
     undefined,
@@ -267,7 +268,7 @@ function ConfiguratorApp({
 
   const chosenPresets = [...(strictness === undefined ? [] : [strictness]), ...includes];
   const selected = combinedRequested(chosenPresets, individual, excluded);
-  const rated = suggestedFeatures(ratings, declined);
+  const rated = suggestedFeatures(ratings, declined).filter((id) => !excluded.includes(id));
   const requested = [...new Set([...selected, ...rated])];
   const base = chosenPresets.length
     ? combinedPresetSelection(chosenPresets, packageManager, requested, excluded)
@@ -280,7 +281,10 @@ function ConfiguratorApp({
     ? resolveFeatures([...requested, "oxlint"], packageManager)
     : base.features;
   const removed = excluded.filter(
-    (id) => !features.includes(id) && combinedRequested(chosenPresets).includes(id),
+    (id) =>
+      !features.includes(id) &&
+      (combinedRequested(chosenPresets).includes(id) ||
+        suggestions(ratings).some((item) => item.id === id)),
   );
   const selection = { ...base, features, omitted: removed };
   const warnings = selectionWarnings(selection);
@@ -293,7 +297,12 @@ function ConfiguratorApp({
     if (removed.includes(id)) return "removed";
     if (!features.includes(id)) return "";
     const preset = chosenPresets.find((p) => presetFeatures(p).includes(id));
-    if (id === "vite-react" && preset === "control-plane" && !includes.includes("web-app"))
+    if (
+      id === "vite-react" &&
+      preset === "control-plane" &&
+      !includes.includes("web-app") &&
+      neededBy(id).length > 0
+    )
       return "needed";
     if (preset)
       return isStrictnessLevel(preset) ? strictnessCopy[preset].title : includeLabels[preset];
@@ -441,7 +450,7 @@ function ConfiguratorApp({
     .map(({ id }) => id);
   const reviewRows = [
     ["Folder", resolve(name) + (options.command === "create" ? " (new)" : "")],
-    ["Package manager: " + packageManagerLabel, ""],
+    ["Manager", packageManagerLabel],
     ["Strictness", strictnessCopy[strictness ?? "none"].title],
     [
       "Include",
@@ -463,6 +472,8 @@ function ConfiguratorApp({
     }
     if (page === "failure") {
       if (key.name === "escape" || key.name === "return") onCancel(new Error(failure));
+      if (key.name === "up") setFailureOffset((offset) => offset + 1);
+      if (key.name === "down") setFailureOffset((offset) => Math.max(0, offset - 1));
       return;
     }
     if (key.name !== "escape" && escapeArmed) {
@@ -581,6 +592,16 @@ function ConfiguratorApp({
   });
 
   if (page === "progress" || page === "failure") {
+    const failureLines = (failure ?? "")
+      .split("\n")
+      .flatMap((line) => line.match(new RegExp(`.{1,${Math.max(1, width - 4)}}`, "gu")) ?? [""]);
+    const failureHeight = Math.max(1, height - 15);
+    const end = Math.max(
+      failureHeight,
+      failureLines.length -
+        Math.min(failureOffset, Math.max(0, failureLines.length - failureHeight)),
+    );
+    const missingPnpm = progress.detail === "pnpm is not installed.";
     return (
       <box flexDirection="column" width={width} height={height} padding={1}>
         <text>
@@ -645,8 +666,11 @@ function ConfiguratorApp({
         </StatusMessage>
         {failure !== undefined && (
           <>
-            <text>{failure.slice(0, width * 4)}</text>
-            {progress.files === "done" && (
+            {failureLines.slice(Math.max(0, end - failureHeight), end).map((line, index) => (
+              <text key={index}>{line || " "}</text>
+            ))}
+            {failureLines.length > failureHeight && <text>↑↓ scroll error output</text>}
+            {progress.files === "done" && !missingPnpm && (
               <text>
                 {"To finish:\n  cd " +
                   resolve(name) +
@@ -685,7 +709,7 @@ function ConfiguratorApp({
         <text>
           Next: {options.command} the files, install with {packageManager}, run the checks.
         </text>
-        <text>enter {options.command} esc back (keeps your choices) ctrl+c quit</text>
+        <text>{`enter ${options.command}   esc back (keeps your choices)   ctrl+c quit`}</text>
       </box>
     );
   }
@@ -696,7 +720,7 @@ function ConfiguratorApp({
         <b> {options.command === "create" ? "New project" : "Merge agent stack"}</b>
       </text>
       <box flexDirection="row">
-        <text>{focus === "name" ? "›" : " "} Name </text>
+        <text>{`${focus === "name" ? "›" : " "} Name        `}</text>
         <TextInput
           value={name}
           focused={focus === "name"}
@@ -709,7 +733,7 @@ function ConfiguratorApp({
       </box>
       <box flexDirection="row">
         <text>
-          {focus === "manager" ? "›" : " "} Manager{" "}
+          {`${focus === "manager" ? "›" : " "} Manager     `}
           {autoMergePackageManager ? packageManagerLabel : ""}
         </text>
         <RadioGroup
@@ -728,7 +752,7 @@ function ConfiguratorApp({
         />
       </box>
       <box flexDirection="row">
-        <text>{focus === "strictness" ? "›" : " "} Strictness </text>
+        <text>{`${focus === "strictness" ? "›" : " "} Strictness  `}</text>
         <RadioGroup
           options={[
             { value: "none", label: "None" },
@@ -745,7 +769,7 @@ function ConfiguratorApp({
         />
       </box>
       <box flexDirection="row">
-        <text>{focus === "include" ? "›" : " "} Include </text>
+        <text>{`${focus === "include" ? "›" : " "} Include     `}</text>
         {includePresets.map((preset, index) => (
           <text key={preset}>
             {includes.includes(preset) ? "[✓]" : "[ ]"} {includeLabels[preset]}
@@ -754,7 +778,7 @@ function ConfiguratorApp({
         ))}
       </box>
       <box flexDirection="row">
-        <text>{focus === "ratings" ? "›" : " "} Ratings </text>
+        <text>{`${focus === "ratings" ? "›" : " "} Ratings     `}</text>
         {ratingNames.map((rating, index) => (
           <text key={rating}>
             {rating} {ratings[rating] === undefined ? "–" : String(ratings[rating])}
@@ -796,7 +820,12 @@ function ConfiguratorApp({
                   setError(featureLabel(id) + " is needed by " + reasons.join(", ") + ".");
                   return;
                 }
-                const next = toggleConfiguratorChoice({ selected, declined, ratings, id });
+                const next = toggleConfiguratorChoice({
+                  selected,
+                  declined: excluded.includes(id) ? [...new Set([...declined, id])] : declined,
+                  ratings,
+                  id,
+                });
                 const adding = !features.includes(id);
                 setIndividual(
                   next.selected.filter(
@@ -828,7 +857,7 @@ function ConfiguratorApp({
         {hiddenAbove > 0 ? `↑ ${hiddenAbove} more   ` : ""}
         {hiddenBelow > 0 ? `↓ ${hiddenBelow} more features` : ""}
       </text>
-      <text>←→ change ↑↓ move space select enter review ctrl+c quit</text>
+      <text>{"←→ change   ↑↓ move   space select   enter review   ctrl+c quit"}</text>
     </box>
   );
 }

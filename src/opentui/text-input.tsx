@@ -7,7 +7,7 @@
  * and typed characters can come from the key sequence. See ./LICENSE.
  */
 import { useKeyboard } from "@opentui/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useTheme } from "./theme.js";
 
@@ -43,8 +43,10 @@ export const TextInput = ({
   const theme = useTheme();
   const [cursorOffset, setCursorOffset] = useState(value.length);
 
+  const lastEdit = useRef(value);
   useEffect(() => {
-    setCursorOffset(value.length);
+    if (lastEdit.current !== value) setCursorOffset(value.length);
+    lastEdit.current = value;
   }, [value]);
 
   useKeyboard((key) => {
@@ -61,6 +63,7 @@ export const TextInput = ({
       if (cursorOffset === 0) return;
       const next = value.slice(0, cursorOffset - 1) + value.slice(cursorOffset);
       setCursorOffset(cursorOffset - 1);
+      lastEdit.current = next;
       onChange?.(next);
       return;
     }
@@ -68,6 +71,7 @@ export const TextInput = ({
     if (typed === undefined) return;
     const next = value.slice(0, cursorOffset) + typed + value.slice(cursorOffset);
     setCursorOffset(cursorOffset + typed.length);
+    lastEdit.current = next;
     onChange?.(next);
   });
 
