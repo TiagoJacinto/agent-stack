@@ -64,6 +64,7 @@ export function catalogTree(
   packageManager: PackageManager,
   ratings: Ratings = {},
   without: readonly SuggestionId[] = [],
+  packageManagerLabel: string = packageManager,
 ): CatalogTreeNode[] {
   const effective = effectiveRequested(requested, ratings, without);
   const resolved = resolvedFeatures(effective, packageManager);
@@ -97,7 +98,7 @@ export function catalogTree(
     },
     {
       value: "core-pm",
-      label: packageManager,
+      label: packageManagerLabel,
       checked: true,
       locked: true,
       disabled: true,
@@ -209,6 +210,7 @@ export function featureDetails(
   id: OptionalFeatureId | "core-typescript" | "core-pm" | undefined,
   requested: readonly OptionalFeatureId[],
   packageManager: PackageManager,
+  packageManagerLabel: string = packageManager,
 ): readonly string[] {
   if (id === undefined) return ["Select a capability to see details."];
   if (id === "core-typescript") {
@@ -216,7 +218,7 @@ export function featureDetails(
   }
   if (id === "core-pm") {
     return [
-      packageManager,
+      packageManagerLabel,
       "Package manager for install and scripts.",
       "Change it in the settings row.",
     ];

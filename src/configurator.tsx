@@ -171,13 +171,14 @@ function ConfiguratorApp({
 
   const treeRatings = preset === undefined ? ratings : emptyRatings;
   const tree = useMemo(
-    () => catalogTree(selected, packageManager, treeRatings, declined),
-    [selected, packageManager, treeRatings, declined],
+    () => catalogTree(selected, packageManager, treeRatings, declined, packageManagerLabel),
+    [selected, packageManager, packageManagerLabel, treeRatings, declined],
   );
   const details = featureDetails(
     cursorId,
     [...selected, ...suggestedFeatures(treeRatings, declined)],
     packageManager,
+    packageManagerLabel,
   );
   const selection = resolveConfiguratorSelection({
     preset,
@@ -328,7 +329,16 @@ function ConfiguratorApp({
         <text>Package manager: {packageManagerLabel}</text>
         <text>Preset: {preset ?? "individual features"}</text>
         <text>
-          Features: {selection.features.length === 0 ? "core only" : selection.features.join(", ")}
+          Features:{" "}
+          {selection.features.length === 0
+            ? "core only"
+            : selection.features
+                .map((feature) =>
+                  feature === "typescript-node-pnpm" || feature === "typescript-node-bun"
+                    ? packageManagerLabel
+                    : feature,
+                )
+                .join(", ")}
         </text>
         <text>
           Ratings:{" "}

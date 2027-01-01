@@ -243,6 +243,9 @@ describe("missing pnpm and failed install", () => {
         expect(relative.alive, relative.screen).toBe(true);
         expect(relative.screen).toContain("Merge agent stack");
         expect(relative.screen).toContain("proj");
+        expect(relative.screen).toContain("auto (detected from project)");
+        expect(relative.screen).not.toContain("[x] pnpm");
+        expect(relative.screen).not.toContain("typescript-node-pnpm");
         const absolutePath = join(workspace, "proj");
         const absolute = await runMergePty(workspace, [
           "tab",
@@ -313,8 +316,102 @@ describe("missing pnpm and failed install", () => {
       const output = `${merged.stdout}${merged.stderr}`;
       expect(merged.code, output).not.toBe(0);
       expect(output).toContain("This project uses bun");
+      expect(output).toContain(".agent-stack/manifest.json");
       expect(output).toContain("switch the package manager to pnpm");
       expect(await readFile(join(workspace, "bun-project", "package.json"), "utf8")).toBe(before);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it(
+    "shows auto on the merge screen and review instead of claiming pnpm",
+    { timeout: 60_000 },
+    async () => {
+      const workspace = await mkdtemp(join(tmpdir(), "agent-stack-merge-auto-"));
+      try {
+        const created = await runCli(
+          ["--name", "proj", "--preset", "minimum", "--package-manager", "bun"],
+          workspace,
+          process.env,
+        );
+        expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+        const opened = await runMergePty(workspace, [], ["merge", "proj"]);
+        expect(opened.alive, opened.screen).toBe(true);
+        expect(opened.screen).toContain("auto (detected from project)");
+        expect(opened.screen).not.toContain("[x] pnpm");
+        expect(opened.screen).not.toContain("typescript-node-pnpm");
+        const reviewed = await runMergePty(workspace, ["enter"], ["merge", "proj"]);
+        expect(reviewed.alive, reviewed.screen).toBe(true);
+        expect(reviewed.screen).toContain("Review and merge");
+        expect(reviewed.screen).toContain("Package manager: auto (detected from project)");
+        expect(reviewed.screen).not.toContain("typescript-node-pnpm");
+      } finally {
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("names the manifest when a hand-migrated Bun project is refused", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-merge-migrated-"));
+    try {
+      const created = await runCli(
+        ["--name", "project", "--preset", "minimum", "--package-manager", "pnpm"],
+        workspace,
+        process.env,
+      );
+      expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+      const project = join(workspace, "project");
+      const packageJson = JSON.parse(await readFile(join(project, "package.json"), "utf8")) as {
+        packageManager?: string;
+      };
+      packageJson.packageManager = "bun@1.3.14";
+      await writeFile(join(project, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`);
+      const before = await readFile(join(project, "package.json"), "utf8");
+      const merged = await runCli(
+        ["merge", "project", "--features", "oxlint", "--package-manager", "bun"],
+        workspace,
+        process.env,
+      );
+      const output = `${merged.stdout}${merged.stderr}`;
+      expect(merged.code, output).not.toBe(0);
+      expect(output).toContain("This project uses pnpm (from .agent-stack/manifest.json)");
+      expect(output).toContain("switch the package manager to bun");
+      expect(await readFile(join(project, "package.json"), "utf8")).toBe(before);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("lets --package-manager pnpm decide when both lockfiles are present", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-merge-both-locks-"));
+    try {
+      const created = await runCli(
+        ["--name", "project", "--preset", "minimum", "--package-manager", "bun"],
+        workspace,
+        process.env,
+      );
+      expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+      const project = join(workspace, "project");
+      await rm(join(project, ".agent-stack", "manifest.json"));
+      const packageJson = JSON.parse(await readFile(join(project, "package.json"), "utf8")) as {
+        packageManager?: string;
+      };
+      delete packageJson.packageManager;
+      await writeFile(join(project, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`);
+      await writeFile(join(project, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+      expect(existsSync(join(project, "bun.lock")) || existsSync(join(project, "bun.lockb"))).toBe(
+        true,
+      );
+      const merged = await runCli(
+        ["merge", "project", "--features", "oxlint", "--package-manager", "pnpm"],
+        workspace,
+        process.env,
+      );
+      const output = `${merged.stdout}${merged.stderr}`;
+      expect(merged.code, output).toBe(0);
+      expect(output).toContain("using pnpm");
+      expect(output).toContain("--package-manager pnpm");
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }

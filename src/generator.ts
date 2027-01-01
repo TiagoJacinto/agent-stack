@@ -97,16 +97,16 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
   if (
     options.packageManagerExplicit === true &&
     detected !== undefined &&
-    detected !== options.selection.packageManager
+    detected.packageManager !== options.selection.packageManager
   ) {
     throw new Error(
-      `This project uses ${detected}. Merge does not switch the package manager to ${options.selection.packageManager}.`,
+      `This project uses ${detected.packageManager} (from ${detected.source}). Merge does not switch the package manager to ${options.selection.packageManager}.`,
     );
   }
   const packageManager =
     options.packageManagerExplicit === true
       ? options.selection.packageManager
-      : (detected ?? options.selection.packageManager);
+      : (detected?.packageManager ?? options.selection.packageManager);
   const selection = reselectPackageManager(options.selection, packageManager);
   const earlierRequested =
     installed?.manifest.selection.requested.filter((feature) =>
@@ -436,21 +436,33 @@ async function readInstalled(directory: string): Promise<Installed | undefined> 
   };
 }
 
+export interface DetectedMergePackageManager {
+  readonly packageManager: PackageManager;
+  readonly source: string;
+}
+
 /**
  * Manifest, then package.json, then lockfiles. Unreadable or invalid paths
- * count as nothing detected; merge reports the real error.
+ * count as nothing detected; merge reports the real error. Both lockfiles
+ * together are ambiguous and count as nothing detected.
  */
 export async function detectMergePackageManager(
   directory: string,
-): Promise<PackageManager | undefined> {
+): Promise<DetectedMergePackageManager | undefined> {
   try {
     const resolved = resolve(directory);
     const installed = await readInstalled(resolved);
-    if (installed !== undefined) return installed.packageManager;
-    return (
-      (await readPackageJsonPackageManager(resolved)) ??
-      (await readLockfilePackageManager(resolved))
-    );
+    if (installed !== undefined) {
+      return {
+        packageManager: installed.packageManager,
+        source: ".agent-stack/manifest.json",
+      };
+    }
+    const fromPackageJson = await readPackageJsonPackageManager(resolved);
+    if (fromPackageJson !== undefined) {
+      return { packageManager: fromPackageJson, source: "package.json" };
+    }
+    return await readLockfilePackageManager(resolved);
   } catch {
     return undefined;
   }
@@ -469,11 +481,18 @@ async function readPackageJsonPackageManager(
   return undefined;
 }
 
-async function readLockfilePackageManager(directory: string): Promise<PackageManager | undefined> {
-  if ((await fileExists(directory, "bun.lock")) || (await fileExists(directory, "bun.lockb"))) {
-    return "bun";
-  }
-  if (await fileExists(directory, "pnpm-lock.yaml")) return "pnpm";
+async function readLockfilePackageManager(
+  directory: string,
+): Promise<DetectedMergePackageManager | undefined> {
+  const bunLock = (await fileExists(directory, "bun.lock"))
+    ? "bun.lock"
+    : (await fileExists(directory, "bun.lockb"))
+      ? "bun.lockb"
+      : undefined;
+  const pnpmLock = (await fileExists(directory, "pnpm-lock.yaml")) ? "pnpm-lock.yaml" : undefined;
+  if (bunLock !== undefined && pnpmLock !== undefined) return undefined;
+  if (bunLock !== undefined) return { packageManager: "bun", source: bunLock };
+  if (pnpmLock !== undefined) return { packageManager: "pnpm", source: pnpmLock };
   return undefined;
 }
 
