@@ -3,7 +3,10 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import {
   coreFeatures,
+  createFeatureSelection,
   featureCatalog,
+  omitFeatures,
+  presetSelection,
   type FeatureId,
   type OptionalFeatureId,
   type FeatureSelection,
@@ -38,6 +41,8 @@ import { normalizeManifest, sha256, type ManifestV2 } from "./manifest.js";
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
   readonly selection: FeatureSelection;
+  /** When true, `--package-manager` wins over the manifest, package.json, and lockfiles. */
+  readonly packageManagerExplicit?: boolean;
 }
 
 export interface GeneratedProject {
@@ -88,8 +93,8 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
 
   const projectName = normalizePackageName(basename(directory));
   const installed = await readInstalled(directory);
-  const packageManager = installed?.packageManager ?? options.selection.packageManager;
-  const selection = { ...options.selection, packageManager };
+  const packageManager = await resolveMergePackageManager(directory, installed, options);
+  const selection = reselectPackageManager(options.selection, packageManager);
   const earlierRequested =
     installed?.manifest.selection.requested.filter((feature) =>
       featureCatalog.some(({ id }) => id === feature),
@@ -416,6 +421,84 @@ async function readInstalled(directory: string): Promise<Installed | undefined> 
     manifest,
     schemaVersion: typeof rawManifest.schemaVersion === "number" ? rawManifest.schemaVersion : 1,
   };
+}
+
+/**
+ * Manifest, then package.json, then lockfiles, for merge defaults when
+ * `--package-manager` is omitted.
+ */
+export async function detectMergePackageManager(
+  directory: string,
+): Promise<PackageManager | undefined> {
+  const resolved = resolve(directory);
+  const installed = await readInstalled(resolved);
+  if (installed !== undefined) return installed.packageManager;
+  return (
+    (await readPackageJsonPackageManager(resolved)) ?? (await readLockfilePackageManager(resolved))
+  );
+}
+
+async function resolveMergePackageManager(
+  directory: string,
+  installed: Installed | undefined,
+  options: GenerateProjectOptions,
+): Promise<PackageManager> {
+  if (options.packageManagerExplicit === true) return options.selection.packageManager;
+  if (installed !== undefined) return installed.packageManager;
+  return (
+    (await readPackageJsonPackageManager(directory)) ??
+    (await readLockfilePackageManager(directory)) ??
+    options.selection.packageManager
+  );
+}
+
+async function readPackageJsonPackageManager(
+  directory: string,
+): Promise<PackageManager | undefined> {
+  const path = resolve(directory, "package.json");
+  await assertSafeDestination(directory, "package.json", path);
+  const content = await readExistingFile(path);
+  if (content === undefined) return undefined;
+  const value = parseJsonObject("package.json", content).packageManager;
+  if (typeof value !== "string") return undefined;
+  if (value === "bun" || value.startsWith("bun@")) return "bun";
+  if (value === "pnpm" || value.startsWith("pnpm@")) return "pnpm";
+  return undefined;
+}
+
+async function readLockfilePackageManager(directory: string): Promise<PackageManager | undefined> {
+  if ((await fileExists(directory, "bun.lock")) || (await fileExists(directory, "bun.lockb"))) {
+    return "bun";
+  }
+  if (await fileExists(directory, "pnpm-lock.yaml")) return "pnpm";
+  return undefined;
+}
+
+async function fileExists(directory: string, name: string): Promise<boolean> {
+  const path = resolve(directory, name);
+  await assertSafeDestination(directory, name, path);
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (isMissingDirectory(error)) return false;
+    throw error;
+  }
+}
+
+function reselectPackageManager(
+  selection: FeatureSelection,
+  packageManager: PackageManager,
+): FeatureSelection {
+  if (selection.packageManager === packageManager) return selection;
+  if (selection.mode === "preset") {
+    const next = presetSelection(selection.preset, packageManager);
+    return selection.omitted.length > 0 ? omitFeatures(next, selection.omitted) : next;
+  }
+  const next = createFeatureSelection(selection.requested, packageManager);
+  const omitted = selection.omitted.length > 0 ? omitFeatures(next, selection.omitted) : next;
+  if (omitted.mode !== "features" || selection.rating === undefined) return omitted;
+  return { ...omitted, rating: selection.rating };
 }
 
 function isFeatureId(value: unknown): value is FeatureId {

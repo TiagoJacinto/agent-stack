@@ -1,7 +1,8 @@
 /* @jsxImportSource @opentui/react */
 import { createCliRenderer } from "@opentui/core";
 import { createRoot, useKeyboard, usePaste, useTerminalDimensions } from "@opentui/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { resolve } from "node:path";
 
 import {
   omitFeatures,
@@ -29,6 +30,7 @@ import {
   type RatingName,
   type Ratings,
 } from "./configurator-model.js";
+import { detectMergePackageManager } from "./generator.js";
 import { ScrollView } from "./opentui/scroll-view.js";
 import { TreeSelect } from "./opentui/tree-select.js";
 import type { SuggestionId } from "./ratings.js";
@@ -160,6 +162,17 @@ function ConfiguratorApp({
   );
   const [error, setError] = useState<string | undefined>();
   const [warningAccepted, setWarningAccepted] = useState(false);
+
+  useEffect(() => {
+    if (options.command !== "merge" || options.packageManager !== undefined) return;
+    let cancelled = false;
+    void detectMergePackageManager(resolve(name)).then((detected) => {
+      if (!cancelled && detected !== undefined) setPackageManager(detected);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [name, options.command, options.packageManager]);
 
   const treeRatings = preset === undefined ? ratings : emptyRatings;
   const tree = useMemo(

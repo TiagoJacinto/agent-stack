@@ -195,7 +195,11 @@ async function main(): Promise<void> {
     const result =
       options.command === "create"
         ? await generateProject({ targetDirectory, selection })
-        : await mergeProject({ targetDirectory, selection });
+        : await mergeProject({
+            targetDirectory,
+            selection,
+            packageManagerExplicit: options.packageManager !== undefined,
+          });
     const origin =
       selection.mode === "preset"
         ? `the ${capitalize(selection.preset)} preset`

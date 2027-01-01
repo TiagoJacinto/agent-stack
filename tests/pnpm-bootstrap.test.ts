@@ -123,4 +123,73 @@ describe("missing pnpm and failed install", () => {
       await rm(workspace, { recursive: true, force: true });
     }
   });
+
+  it("merges a Bun project with no manifest and keeps Bun", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-bun-merge-nomanifest-"));
+    try {
+      const created = await runCli(
+        ["--name", "bun-project", "--preset", "minimum", "--package-manager", "bun"],
+        workspace,
+        process.env,
+      );
+      expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+      await rm(join(workspace, "bun-project", ".agent-stack", "manifest.json"));
+      const merged = await runCli(
+        ["merge", "bun-project", "--preset", "minimum"],
+        workspace,
+        process.env,
+      );
+      const output = `${merged.stdout}${merged.stderr}`;
+      expect(merged.code, output).toBe(0);
+      expect(output).toContain("--package-manager bun");
+      expect(output).not.toContain("configured to use bun");
+      const packageJson = JSON.parse(
+        await readFile(join(workspace, "bun-project", "package.json"), "utf8"),
+      ) as { packageManager: string };
+      expect(packageJson.packageManager).toBe("bun@1.3.14");
+      const workflow = await readFile(
+        join(workspace, "bun-project", ".github/workflows/ci.yml"),
+        "utf8",
+      );
+      expect(workflow).toContain("bun install");
+      expect(workflow).not.toContain("pnpm install");
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("merges a manifest-less Bun project from bun.lock when packageManager is absent", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "agent-stack-bun-merge-lock-"));
+    try {
+      const created = await runCli(
+        ["--name", "bun-project", "--preset", "minimum", "--package-manager", "bun"],
+        workspace,
+        process.env,
+      );
+      expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
+      const project = join(workspace, "bun-project");
+      await rm(join(project, ".agent-stack", "manifest.json"));
+      const packageJson = JSON.parse(await readFile(join(project, "package.json"), "utf8")) as {
+        packageManager?: string;
+      };
+      delete packageJson.packageManager;
+      await writeFile(join(project, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`);
+      expect(existsSync(join(project, "bun.lock")) || existsSync(join(project, "bun.lockb"))).toBe(
+        true,
+      );
+      const merged = await runCli(
+        ["merge", "bun-project", "--preset", "minimum"],
+        workspace,
+        process.env,
+      );
+      const output = `${merged.stdout}${merged.stderr}`;
+      expect(merged.code, output).toBe(0);
+      expect(output).toContain("--package-manager bun");
+      const workflow = await readFile(join(project, ".github/workflows/ci.yml"), "utf8");
+      expect(workflow).toContain("bun install");
+      expect(workflow).not.toContain("pnpm install");
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
 });
