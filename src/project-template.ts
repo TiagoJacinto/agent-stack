@@ -194,7 +194,7 @@ function exampleFiles(selection: FeatureSelection): Readonly<Record<string, stri
   };
 }
 
-function controlPlaneExampleTest(): string {
+export function controlPlaneExampleTest(): string {
   return text`
     import { expect, it } from "vitest";
 

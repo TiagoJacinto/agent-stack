@@ -632,6 +632,23 @@ export function omitFeatures(
   };
 }
 
+/** Refuse a removal that dependency resolution would put back. */
+export function refuseRequiredRemovals(selection: FeatureSelection): void {
+  const blocked = selection.omitted.filter((id) => selection.features.includes(id));
+  if (blocked.length === 0) return;
+  let requiredBy: Readonly<Record<string, { readonly requiredBy: readonly string[] }>> = {};
+  try {
+    requiredBy = resolveCapabilities(capabilityGraph, selection.requested).dependencies;
+  } catch {
+    requiredBy = {};
+  }
+  const details = blocked.map((id) => {
+    const needed = requiredBy[id]?.requiredBy ?? [];
+    return needed.length > 0 ? `${id} (needed by ${needed.join(", ")})` : id;
+  });
+  throw new Error(`Cannot remove ${details.join("; ")}.`);
+}
+
 export function selectionWarnings(selection: FeatureSelection): readonly SelectionWarning[] {
   if (has(selection, "ultracite") && has(selection, "anti-slop-effect")) {
     return [

@@ -20,14 +20,17 @@ describe("configurator model", () => {
     expect(github?.reason).toBe("gitleaks");
   });
 
-  it("keeps TypeScript locked on the tree", () => {
+  it("hides child features until their parent is selected", () => {
     const tree = catalogTree([], "bun");
-    expect(tree[0]).toMatchObject({
-      label: "TypeScript + Node",
-      locked: true,
-      reason: "every project",
-    });
-    expect(tree[1]).toMatchObject({ label: "bun", locked: true, reason: "package manager" });
+    expect(tree.some((node) => node.label === "Formatting")).toBe(true);
+    expect(tree.some((node) => node.label === "Linting")).toBe(true);
+    expect(tree.find((node) => node.label === "Linting")?.children ?? []).toEqual([]);
+    const withLint = catalogTree(["oxlint"], "bun");
+    expect(
+      withLint
+        .find((node) => node.label === "Linting")
+        ?.children?.some((node) => node.label === "Anti-slop"),
+    ).toBe(true);
   });
 
   it("resolves individual features with live dependencies", () => {

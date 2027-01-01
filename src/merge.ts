@@ -338,17 +338,22 @@ function mergeManifest(existingContent: string, generatedContent: string): strin
     generatedSnapshot === undefined
       ? existing.resolutionHistory
       : appendResolutionHistory(existing.resolutionHistory, generatedSnapshot);
+  const presets = [...new Set([...(existing.presets ?? []), ...(generated.presets ?? [])])];
+  const keptOmitted = [
+    ...new Set([...existing.selection.omitted, ...generated.selection.omitted]),
+  ].filter((id) => !generated.features.includes(id));
   const merged: ManifestV2 = {
     ...generated,
     managedFiles: { ...existing.managedFiles, ...generated.managedFiles },
     ...(existing.initialPreset !== undefined && generated.initialPreset === undefined
       ? { initialPreset: existing.initialPreset }
       : {}),
-    ...(generated.presets === undefined && existing.presets !== undefined
-      ? { presets: existing.presets }
-      : generated.presets !== undefined && existing.presets !== undefined
-        ? { presets: [...new Set([...existing.presets, ...generated.presets])] }
-        : {}),
+    ...(presets.length === 0 ? {} : { presets }),
+    selection: {
+      ...generated.selection,
+      ...(presets.length === 0 ? {} : { presets }),
+      omitted: keptOmitted,
+    },
     resolutionHistory: history,
     ...(generated.ratings === undefined && existing.ratings !== undefined
       ? { ratings: existing.ratings }

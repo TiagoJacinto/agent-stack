@@ -1,6 +1,6 @@
 # Configurator verification
 
-Run `python3 -I docs/agents/verification/drive.py . evidence.txt` after `bun run build`. The driver uses an 80x24 pseudo-terminal on Bun and records open/close, scroll, toggle, locked rows, resize, review, create, install, and check. It also launches a packed tarball with `bun create`. A failed interactive run fails the driver; there is no non-interactive fallback. A pass does not mean the configurator works in every terminal, on macOS or Windows, or with a screen reader.
+Run `python3 -I docs/agents/verification/drive.py . evidence.txt` after `bun run build`. Also run `python3 -I docs/agents/verification/screen_check.py . evidence/screen.txt` for the screen requirements and `python3 -I docs/agents/verification/preset_check.py . evidence/presets.txt --serial` for combinable presets. The driver uses an 80x24 pseudo-terminal on Bun and records open/close, scroll, toggle, locked rows, resize, review, create, install, and check. It also launches a packed tarball with `bun create`. A failed interactive run fails the driver; there is no non-interactive fallback. A pass does not mean the configurator works in every terminal, on macOS or Windows, or with a screen reader.
 
 ## Bombadil terminal property test
 

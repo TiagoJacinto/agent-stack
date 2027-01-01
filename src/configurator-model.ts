@@ -33,6 +33,7 @@ export interface CatalogTreeNode extends TreeSelectNode<
   OptionalFeatureId | "core-typescript" | "core-pm"
 > {
   readonly featureId?: OptionalFeatureId;
+  readonly origin?: string;
 }
 
 export function isPackageManager(value: string | undefined): value is PackageManager {
@@ -67,7 +68,8 @@ export function catalogTree(
   packageManager: PackageManager,
   ratings: Ratings = {},
   without: readonly SuggestionId[] = [],
-  packageManagerLabel: string = packageManager,
+  _packageManagerLabel: string = packageManager,
+  origins: Readonly<Record<string, string>> = {},
 ): CatalogTreeNode[] {
   const effective = effectiveRequested(requested, ratings, without);
   const resolved = resolvedFeatures(effective, packageManager);
@@ -75,9 +77,11 @@ export function catalogTree(
   const childrenOf = (parent: string | null): CatalogTreeNode[] =>
     featureCatalog
       .filter((feature) => feature.parent === parent)
+      .filter(() => parent === null || resolved.includes(parent as OptionalFeatureId))
       .map((feature) => {
         const locked = state[feature.id]?.locked === true;
         const reason = locked ? lockReason(feature.id, effective) : undefined;
+        const origin = origins[feature.id];
         return {
           value: feature.id,
           featureId: feature.id,
@@ -86,29 +90,12 @@ export function catalogTree(
           locked,
           disabled: locked,
           ...(reason === undefined ? {} : { reason }),
+          ...(origin === undefined ? {} : { origin }),
           children: childrenOf(feature.id),
         };
       });
 
-  return [
-    {
-      value: "core-typescript",
-      label: "TypeScript + Node",
-      checked: true,
-      locked: true,
-      disabled: true,
-      reason: "every project",
-    },
-    {
-      value: "core-pm",
-      label: packageManagerLabel,
-      checked: true,
-      locked: true,
-      disabled: true,
-      reason: "package manager",
-    },
-    ...childrenOf(null),
-  ];
+  return childrenOf(null);
 }
 
 export function toggleRequested(

@@ -20,6 +20,7 @@ import {
   parsePresetList,
   type PackageManager,
   omitFeatures,
+  refuseRequiredRemovals,
   selectionWarnings,
   type FeatureSelection,
   type OptionalFeatureId,
@@ -163,6 +164,7 @@ async function main(): Promise<void> {
     } else {
       await ensureInteractiveRuntime();
       const { runConfigurator } = await loadConfigurator();
+      let interactiveDone = false;
       const configured = await runConfigurator({
         command: options.command,
         name: projectName,
@@ -172,24 +174,87 @@ async function main(): Promise<void> {
         packageManager: options.packageManager,
         ratings: options.ratings,
         without: options.without,
+        runWork: async (configuredResult, progress) => {
+          ratings = configuredResult.ratings;
+          declined = new Set(configuredResult.declined);
+          selection = configuredResult.selection;
+          refuseRequiredRemovals(selection);
+          packageManagerExplicit = configuredResult.packageManagerExplicit;
+          if (options.command === "create") {
+            projectName = configuredResult.targetDirectory;
+            validateProjectName(projectName);
+            targetDirectory = resolve(projectName);
+            await ensureTargetDirectoryIsEmpty(targetDirectory);
+          } else {
+            targetDirectory = configuredResult.targetDirectory;
+            if (targetDirectory.length === 0) {
+              throw new Error("Project directory is required.");
+            }
+          }
+          const rating = ratingRecord(ratings, selection.features, declined);
+          if (rating !== undefined) selection = { ...selection, rating };
+          if (targetDirectory === undefined || targetDirectory.length === 0) {
+            throw new Error(
+              options.command === "merge"
+                ? "Project directory is required."
+                : "Project name is required.",
+            );
+          }
+          progress({ files: "running" });
+          const result =
+            options.command === "create"
+              ? await generateProject({ targetDirectory, selection })
+              : await mergeProject({
+                  targetDirectory,
+                  selection,
+                  packageManagerExplicit,
+                });
+          progress({ files: "done" });
+          const packageManager = result.packageManager;
+          if (packageManager === "pnpm" && !executableOnPath("pnpm")) {
+            progress({
+              install: "failed",
+              check: "skipped",
+              detail: "pnpm is not installed.",
+            });
+            throw new Error(missingPnpmMessage(result.directory));
+          }
+          progress({ install: "running" });
+          try {
+            await installAndCheck(result.directory, packageManager, progress);
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            progress({ install: "failed", check: "skipped", detail });
+            throw error;
+          }
+          progress({ install: "done", check: "done" });
+          const origin =
+            selection.mode === "preset"
+              ? `the ${(selection.presets ?? [selection.preset]).filter(Boolean).join(", ")} preset`
+              : "selected features";
+          const recreate = recreateCommand({
+            command: options.command,
+            targetDirectory,
+            projectName,
+            selection: { ...selection, packageManager },
+            ratings,
+            declined,
+          });
+          stdout.write(
+            `${options.command === "create" ? "Created" : "Merged"} ${result.directory} with ${origin} using ${packageManager} (${result.files.length} files).\n` +
+              result.notices.map((notice) => `Not checked yet: ${notice}\n`).join("") +
+              `Recreate: ${recreate}\n`,
+          );
+          interactiveDone = true;
+        },
       });
       ratings = configured.ratings;
-      const requestedSelection = configured.selection;
-      if (options.command === "create") {
-        projectName = configured.targetDirectory;
-        validateProjectName(projectName);
-        targetDirectory = resolve(projectName);
-        await ensureTargetDirectoryIsEmpty(targetDirectory);
-      } else {
-        targetDirectory = configured.targetDirectory;
-        if (targetDirectory.length === 0) {
-          throw new Error("Project directory is required.");
-        }
-      }
       declined = new Set(configured.declined);
-      selection = requestedSelection;
+      selection = configured.selection;
       packageManagerExplicit = configured.packageManagerExplicit;
+      if (interactiveDone) return;
     }
+    refuseRequiredRemovals(selection);
     const rating = ratingRecord(ratings, selection.features, declined);
     if (rating !== undefined) selection = { ...selection, rating };
     if (targetDirectory === undefined || targetDirectory.length === 0) {
@@ -247,14 +312,21 @@ async function main(): Promise<void> {
   }
 }
 
-async function installAndCheck(directory: string, packageManager: PackageManager): Promise<void> {
+async function installAndCheck(
+  directory: string,
+  packageManager: PackageManager,
+  progress?: (update: { install?: "running" | "done"; check?: "running" | "done" }) => void,
+): Promise<void> {
   try {
+    progress?.({ install: "running" });
     if (packageManager === "bun") {
       await executeFile("bun", ["install"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
+      progress?.({ install: "done", check: "running" });
       await executeFile("bun", ["check"], { cwd: directory, timeout: 120_000, encoding: "utf8" });
+      progress?.({ check: "done" });
       return;
     }
-    await runPnpm("pnpm", directory, process.env);
+    await runPnpm("pnpm", directory, process.env, progress);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const output = commandErrorText(error);
@@ -292,7 +364,12 @@ function readCommandStream(error: object, key: "stderr" | "stdout"): string {
   return "";
 }
 
-async function runPnpm(pnpm: string, directory: string, env: NodeJS.ProcessEnv): Promise<void> {
+async function runPnpm(
+  pnpm: string,
+  directory: string,
+  env: NodeJS.ProcessEnv,
+  progress?: (update: { install?: "running" | "done"; check?: "running" | "done" }) => void,
+): Promise<void> {
   // Merge has just edited package.json. A frozen lockfile, the CI default, cannot match yet.
   await executeFile(pnpm, ["install", "--no-frozen-lockfile", "--prefer-offline"], {
     cwd: directory,
@@ -300,12 +377,14 @@ async function runPnpm(pnpm: string, directory: string, env: NodeJS.ProcessEnv):
     encoding: "utf8",
     env,
   });
+  progress?.({ install: "done", check: "running" });
   await executeFile(pnpm, ["check"], {
     cwd: directory,
     timeout: 120_000,
     encoding: "utf8",
     env,
   });
+  progress?.({ check: "done" });
 }
 
 function executableOnPath(name: string): boolean {
@@ -492,6 +571,7 @@ export function selectNonInteractive(
       );
       selection = { ...selection, requested: combinedRequested(chosen, extra, declinedFeatures) };
     }
+    refuseRequiredRemovals(selection);
     return selection;
   }
 
@@ -514,8 +594,15 @@ export function selectNonInteractive(
     declinedFeatures.length === 0 ? selection : { ...selection, omitted: declinedFeatures };
   if (requested.includes("ultracite") && !hasSelectedLinter(requested)) {
     const withDefaultBackend = createFeatureSelection([...requested, "oxlint"], packageManager);
-    return { ...withDefaultBackend, requested: selection.requested, omitted: withOmitted.omitted };
+    const resolved = {
+      ...withDefaultBackend,
+      requested: selection.requested,
+      omitted: withOmitted.omitted,
+    };
+    refuseRequiredRemovals(resolved);
+    return resolved;
   }
+  refuseRequiredRemovals(withOmitted);
   return withOmitted;
 }
 

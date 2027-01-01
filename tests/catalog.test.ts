@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   capabilityGraph,
+  combinedPresetSelection,
   createFeatureSelection,
   featureCatalog,
   presetSelection,
   presets,
+  refuseRequiredRemovals,
   type OptionalFeatureId,
 } from "../src/catalog.js";
 import { resolveCapabilities } from "../src/capability-graph.js";
@@ -183,6 +185,21 @@ describe("initial control-plane, UI, and verification capabilities", () => {
     expect(() => createFeatureSelection(["react-compiler-babel", "react-compiler-oxc"])).toThrow(
       /React Compiler integrations are mutually exclusive/,
     );
+  });
+
+  it("refuses to drop a feature that another selected feature still needs", () => {
+    const selection = combinedPresetSelection(["medium"], "pnpm", [], ["oxlint"]);
+    expect(selection.features).toContain("oxlint");
+    expect(() => refuseRequiredRemovals(selection)).toThrow(/Cannot remove oxlint/);
+    const allowed = combinedPresetSelection(
+      ["medium", "control-plane"],
+      "pnpm",
+      [],
+      ["control-plane-health"],
+    );
+    expect(allowed.features).not.toContain("control-plane-health");
+    expect(allowed.omitted).toContain("control-plane-health");
+    expect(() => refuseRequiredRemovals(allowed)).not.toThrow();
   });
 
   it("leaves every new capability out of every strictness level", () => {

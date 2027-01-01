@@ -328,12 +328,27 @@ export const aggregateStatus = (results: readonly StatusResult[]): Status => {
   return "unknown";
 };
 
-export const referenceOverview = (): StatusResult => ({
-  data: [],
-  message: "Selected control-plane routes",
-  observedAt,
-  status: "healthy",
-});
+const isStatusResult = (route: string | StatusResult): route is StatusResult =>
+  route === Object(route);
+
+const asStatusResult = (route: string | StatusResult): StatusResult =>
+  isStatusResult(route) ? route : referenceHealth();
+
+export const referenceOverview = (
+  selectedRoutes: readonly (string | StatusResult)[] = [],
+): StatusResult => {
+  const results = selectedRoutes.map((route) => asStatusResult(route));
+  return {
+    data: selectedRoutes.map((route) =>
+      isStatusResult(route)
+        ? { message: route.message, status: route.status }
+        : { route, status: "healthy" },
+    ),
+    message: "Selected control-plane routes",
+    observedAt,
+    status: aggregateStatus(results),
+  };
+};
 
 const isLogLevel = (value: JsonValue | undefined): value is ControlPlaneConfig["logLevel"] =>
   value === "debug" || value === "info" || value === "warn" || value === "error";
@@ -343,6 +358,9 @@ const asPollInterval = (value: JsonValue | undefined): number | undefined => {
     return undefined;
   }
   const numeric = Number(value);
+  if (numeric !== value) {
+    return undefined;
+  }
   return Number.isInteger(numeric) && numeric >= 1000 && numeric <= 60_000 ? numeric : undefined;
 };
 
@@ -365,7 +383,7 @@ export const validateConfiguration = (input: JsonValue): ConfigurationValidation
   return {
     errors: {},
     valid: true,
-    value: { logLevel, pollIntervalMs: interval },
+    value: { ...input, logLevel, pollIntervalMs: interval },
   };
 };
 

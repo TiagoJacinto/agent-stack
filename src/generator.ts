@@ -6,8 +6,10 @@ import {
   featureCatalog,
   type FeatureId,
   type OptionalFeatureId,
+  isPresetName,
   type FeatureSelection,
   type PackageManager,
+  type Preset,
 } from "./catalog.js";
 import {
   addMutationStep,
@@ -19,6 +21,7 @@ import {
   type Reconciliation,
 } from "./merge.js";
 import {
+  controlPlaneExampleTest,
   packageScriptCommand,
   projectChecks,
   projectFiles,
@@ -33,7 +36,7 @@ import {
   type RatingRecord,
 } from "./ratings.js";
 import { missingChecks } from "./scripts.js";
-import { normalizeManifest, sha256, type ManifestV2 } from "./manifest.js";
+import { featureForPath, normalizeManifest, sha256, type ManifestV2 } from "./manifest.js";
 
 export interface GenerateProjectOptions {
   readonly targetDirectory: string;
@@ -143,13 +146,29 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     requested: [...new Set([...earlier.requested, ...selection.requested])] as OptionalFeatureId[],
     features: [...new Set([...earlier.features, ...selection.features])],
   };
+  const keptFeatures = recorded.features.filter((feature) => {
+    if (removed.includes(feature)) return false;
+    const node = featureCatalog.find(({ id }) => id === feature);
+    return !node?.dependencies.some((dependency) => removed.includes(dependency));
+  });
+  const keptPresets = [
+    ...new Set([
+      ...(installed?.manifest.presets ?? installed?.manifest.selection.presets ?? []),
+      ...(selection.presets ?? []),
+    ]),
+  ].filter((name): name is Preset => isPresetName(name));
+  const keptOmitted = [
+    ...new Set([...(installed?.manifest.selection.omitted ?? []), ...selection.omitted]),
+  ].filter(
+    (id): id is OptionalFeatureId =>
+      featureCatalog.some((feature) => feature.id === id) &&
+      !keptFeatures.some((feature) => feature === id),
+  );
   const whole: FeatureSelection = {
     ...recorded,
-    features: recorded.features.filter((feature) => {
-      if (removed.includes(feature)) return false;
-      const node = featureCatalog.find(({ id }) => id === feature);
-      return !node?.dependencies.some((dependency) => removed.includes(dependency));
-    }),
+    ...(keptPresets.length === 0 ? {} : { presets: keptPresets }),
+    features: keptFeatures,
+    omitted: keptOmitted,
   };
   // A project that left Vitest still has its `tests` folder, which the linters
   // continue to check even after the Vitest dependency is removed.
@@ -167,13 +186,19 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     { present: present.scripts, earlier, selection, recorded },
     projectScripts(checkWhole, tests),
   );
-  const files = projectFiles(projectName, selection, {
-    examples: false,
-    whole,
-    scripts,
-    rating,
-    operation: "merge",
-  });
+  const generatedFiles = {
+    ...projectFiles(projectName, selection, {
+      examples: false,
+      whole,
+      scripts,
+      rating,
+      operation: "merge",
+    }),
+    ...(whole.features.includes("control-plane-template") && whole.features.includes("vitest")
+      ? { "tests/index.test.ts": controlPlaneExampleTest() }
+      : {}),
+  };
+  const files = refreshManagedFiles(await remapLegacyReactPaths(directory, generatedFiles), whole);
   const preservedControlPlanePaths = await userOwnedControlPlanePaths(
     directory,
     files,
@@ -217,7 +242,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
     },
   ];
   const reconciles = {
-    ...reconcileFiles(stableFiles, { keepLineEndings: rating !== undefined }),
+    ...reconcileFiles(stableFiles, { keepLineEndings: rating !== undefined }, installed?.manifest),
     ...userOwnedReactReconciles(stableFiles, whole),
     ...managedControlPlaneReconciles(stableFiles, installed?.manifest),
   };
@@ -283,6 +308,7 @@ function isManagedControlPlanePath(path: string): boolean {
     path === "src/app.tsx" ||
     path === "src/App.tsx" ||
     path.startsWith("src/control-plane/") ||
+    path === "src/control-plane/ControlPlaneApp.tsx" ||
     path === "tools/control-plane-smoke.ts" ||
     path === ".agent-stack/control-plane.config.json"
   );
@@ -679,16 +705,85 @@ type Reconcile = (existingContent: string | undefined) => Reconciliation;
 function reconcileFiles(
   files: Readonly<Record<string, string>>,
   options: Parameters<typeof reconcileFile>[3],
+  manifest?: ManifestV2,
 ): Readonly<Record<string, Reconcile>> {
   return Object.fromEntries(
     Object.entries(files).map(([path, generated]): [string, Reconcile] => [
       path,
-      (existing) =>
-        existing === undefined
-          ? { content: prepareNewFile(path, generated), changed: true, conflicts: [] }
-          : reconcileFile(path, existing, generated, options),
+      (existing) => {
+        if (existing === undefined) {
+          return { content: prepareNewFile(path, generated), changed: true, conflicts: [] };
+        }
+        const recorded = manifest?.managedFiles[path];
+        if (recorded !== undefined && sha256(existing) === recorded.sha256) {
+          const merged = reconcileFile(path, existing, generated, options);
+          if (merged.conflicts.length === 0) return merged;
+          return {
+            content: prepareNewFile(path, generated),
+            changed: existing !== generated,
+            conflicts: [],
+          };
+        }
+        return reconcileFile(path, existing, generated, options);
+      },
     ]),
   );
+}
+
+/** Keep 3.0.0 PascalCase React filenames so merge does not write a second copy. */
+async function remapLegacyReactPaths(
+  directory: string,
+  files: Readonly<Record<string, string>>,
+): Promise<Readonly<Record<string, string>>> {
+  const legacyApp = await fileExists(directory, "src/App.tsx");
+  const currentApp = await fileExists(directory, "src/app.tsx");
+  const legacyControlPlane = await fileExists(directory, "src/control-plane/ControlPlaneApp.tsx");
+  const keepApp = legacyApp && !currentApp;
+  const keepControlPlane = legacyControlPlane;
+  if (!keepApp && !keepControlPlane) return files;
+  return Object.fromEntries(
+    Object.entries(files).map(([path, content]) => {
+      let nextPath = path;
+      let nextContent = content;
+      if (keepApp && path === "src/app.tsx") nextPath = "src/App.tsx";
+      if (keepControlPlane && path === "src/control-plane/control-plane-app.tsx") {
+        nextPath = "src/control-plane/ControlPlaneApp.tsx";
+      }
+      if (keepApp) {
+        nextContent = nextContent
+          .replaceAll('from "./app"', 'from "./App"')
+          .replaceAll('from "../src/app"', 'from "../src/App"');
+      }
+      if (keepControlPlane) {
+        nextContent = nextContent.replaceAll(
+          "./control-plane/control-plane-app",
+          "./control-plane/ControlPlaneApp",
+        );
+      }
+      return [nextPath, nextContent];
+    }),
+  );
+}
+
+function refreshManagedFiles(
+  files: Readonly<Record<string, string>>,
+  selection: FeatureSelection,
+): Readonly<Record<string, string>> {
+  const manifestContent = files[manifestPath];
+  if (manifestContent === undefined) return files;
+  const manifest = normalizeManifest(parseJsonObject(manifestPath, manifestContent));
+  const managedFiles = Object.fromEntries(
+    Object.entries(files)
+      .filter(([path]) => path !== manifestPath)
+      .map(([path, content]) => [
+        path,
+        { capability: featureForPath(path, selection), sha256: sha256(content) },
+      ]),
+  );
+  return {
+    ...files,
+    [manifestPath]: `${JSON.stringify({ ...manifest, managedFiles }, null, 2)}\n`,
+  };
 }
 
 /** A section that rating records put in a file, as it was and as it should be. */

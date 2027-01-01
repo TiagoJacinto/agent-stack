@@ -277,11 +277,9 @@ describe("missing pnpm and failed install", () => {
         );
         expect(created.code, `${created.stdout}${created.stderr}`).toBe(0);
         const before = await readFile(join(workspace, "project", "package.json"), "utf8");
-        const cycles =
-          chosen === "bun" ? ["tab", "tab", "right"] : ["tab", "tab", "right", "right"];
         const merged = await runMergePty(
           workspace,
-          [...cycles, "tab", "right", "enter", "enter"],
+          ["tab", "tab", "right", "enter", "enter"],
           ["merge", "project"],
           60_000,
         );

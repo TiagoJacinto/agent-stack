@@ -1475,30 +1475,30 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
       async () => {
         expect(screen).toContain("Features");
         expect(screen).toContain("Details");
-        expect(screen).toContain("Name:");
-        expect(screen).toContain("PM:");
-        expect(screen).toContain("Preset:");
-        expect(screen).toContain("danger:");
+        expect(screen).toContain("Name");
+        expect(screen).toContain("Manager");
+        expect(screen).toContain("Strictness");
+        expect(screen).toContain("danger");
       },
     );
 
-    And("locked rows show why they are locked", async () => {
-      expect(screen).toContain("[locked");
-      expect(screen).toContain("every project");
+    And("child features stay hidden until their parent is selected", async () => {
+      expect(screen).toContain("Linting");
+      expect(screen).not.toContain("Anti-slop");
     });
 
-    When("I close and open the Linting branch", async () => {
+    When("I select Linting and close and open its branch", async () => {
       const closed = await runConfiguratorPty(
         requireState(workspace, "The workspace was not created."),
         "screen-project",
-        ["down", "down", "down", "left"],
+        ["tab", "tab", "tab", "down", "space", "left"],
       );
       expect(closed).toContain("Linting");
       expect(closed).not.toContain("Anti-slop");
       screen = await runConfiguratorPty(
         requireState(workspace, "The workspace was not created."),
         "screen-project",
-        ["down", "down", "down", "left", "right"],
+        ["tab", "tab", "tab", "down", "space", "left", "right"],
       );
       expect(screen).toContain("Anti-slop");
     });
@@ -1507,9 +1507,9 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
       screen = await runConfiguratorPty(
         requireState(workspace, "The workspace was not created."),
         "screen-project",
-        ["down", "down", "space"],
+        ["tab", "tab", "tab", "space"],
       );
-      expect(screen).toContain("[x] Formatting");
+      expect(screen).toContain("[✓] Formatting");
     });
 
     And("I scroll the feature tree", async () => {
@@ -1533,6 +1533,15 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
     Then("the configurator still shows the feature tree", async () => {
       expect(screen).toContain("Features");
       expect(screen).toContain("Formatting");
+    });
+
+    And("Enter opens a review before creating", async () => {
+      screen = await runConfiguratorPty(
+        requireState(workspace, "The workspace was not created."),
+        "screen-project",
+        ["enter"],
+      );
+      expect(screen).toContain("Review");
     });
   });
 });
@@ -1610,6 +1619,10 @@ for action in actions:
         os.write(fd, b"\\x1b[C")
     elif action == "space":
         os.write(fd, b" ")
+    elif action == "tab":
+        os.write(fd, b"\\t")
+    elif action == "enter":
+        os.write(fd, b"\\r")
     elif action == "resize":
         rows, cols = 30, 100
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))

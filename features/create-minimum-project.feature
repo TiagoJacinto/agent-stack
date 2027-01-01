@@ -328,9 +328,10 @@ Feature: Create an agent stack project
     Given an empty workspace for a new project
     When I open the interactive configurator for "screen-project" at 80x24
     Then the configurator shows features, details, project name, package manager, preset, and ratings
-    And locked rows show why they are locked
-    When I close and open the Linting branch
+    And child features stay hidden until their parent is selected
+    When I select Linting and close and open its branch
     And I toggle Formatting
     And I scroll the feature tree
     And I resize the terminal
     Then the configurator still shows the feature tree
+    And Enter opens a review before creating
