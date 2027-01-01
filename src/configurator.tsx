@@ -441,7 +441,7 @@ function ConfiguratorApp({
     .map(({ id }) => id);
   const reviewRows = [
     ["Folder", resolve(name) + (options.command === "create" ? " (new)" : "")],
-    ["Package manager:", packageManagerLabel],
+    ["Package manager: " + packageManagerLabel, ""],
     ["Strictness", strictnessCopy[strictness ?? "none"].title],
     [
       "Include",
