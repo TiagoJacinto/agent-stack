@@ -191,7 +191,7 @@ def hidden_rows(cols, rows):
         restored = s.text()
         up = lambda text: re.search(r"↑\s+\d+\s+more", text) is not None
         down = lambda text: re.search(r"↓\s+\d+\s+more", text) is not None
-        ok = down(top) and up(middle) and down(middle) and up(bottom)
+        ok = down(top) and up(middle) and down(middle) and up(bottom) and " ↓" in top
         for text in (top, middle):
             lines = [line.split("││")[0] for line in text.splitlines() if "││" in line]
             ok = ok and all("[ ]" in line or "[✓]" in line for line in lines)
@@ -402,7 +402,7 @@ def edit_name_middle(cols, rows):
 def long_failure(cols, rows):
     def prepare(cwd):
         script = cwd / "pnpm"
-        script.write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 60 ]; do echo noise-line-$i; i=$((i+1)); done\necho REAL-ERROR >&2\nexit 1\n")
+        script.write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 60 ]; do echo noise-line-$i >&2; i=$((i+1)); done\necho REAL-ERROR >&2\nexit 1\n")
         script.chmod(0o755)
     with Screen(cols, rows, prepare, "create --name app") as s:
         s.keys("Enter", "Enter", pause=0.2)
@@ -416,7 +416,7 @@ def missing_pnpm(cols, rows):
         s.keys("Enter", "Enter", pause=0.2)
         seen = s.wait(lambda text: "installing failed" in text, 15)
         text = s.text()
-        return seen and "npm install -g pnpm@10.11.0" in text and text.count("finish:") == 1, "missing pnpm has one complete set of recovery steps", text
+        return seen and "npm install -g pnpm@10.11.0" in text and text.count("finish:") == 1 and "       pnpm is not installed." in text, "missing pnpm has one complete set of recovery steps", text
 
 
 def vite_origin(cols, rows):
@@ -467,6 +467,81 @@ def colored_failure(cols, rows):
         return seen and "red error" in text and STRAY.search(text) is None, "colored tool output is shown without control sequences", text
 
 
+def paste_control_codes(cols, rows):
+    with Screen(cols, rows) as s:
+        s.keys("Up", "Up", pause=0.1)
+        s.tmux("set-buffer", "x\x1b[31mred\x1b[0m\ty")
+        s.tmux("paste-buffer", "-p", "-t", "u")
+        time.sleep(0.3)
+        text = s.text()
+        return "my-projectxredy" in text and STRAY.search(text) is None, "pasted control codes do not appear in the name", text
+
+
+def long_name_layout(cols, rows):
+    name = "a" * (66 if cols == 80 else 200)
+    with Screen(cols, rows) as s:
+        s.keys("Up", "Up", pause=0.1)
+        s.tmux("set-buffer", name)
+        s.tmux("paste-buffer", "-p", "-t", "u")
+        time.sleep(0.4)
+        text = s.text()
+        border = next((line for line in text.splitlines() if line.startswith("└") and "┘└" in line), "")
+        ok = len(CURSOR.findall(text)) == 1 and "…" in next((line for line in text.splitlines() if "Name" in line), "") and all(label in text for label in ("Name", "Manager", "Strictness", "Include", "Ratings", "Features"))
+        ok = ok and "[ ]" not in border and "[✓]" not in border and "█" not in border
+        s.keys("Enter", pause=0.3)
+        review = s.text()
+        return ok and "Review" in review and name in re.sub(r"\s+", "", review), "long names leave rows and borders intact and remain complete in review", text + "\n---\n" + review
+
+
+def name_cursor_review(cols, rows):
+    with Screen(cols, rows) as s:
+        s.keys("Up", "Up", "Left", "Left", "Left", "Enter", "Escape", "Z", pause=0.15)
+        text = s.text()
+        return "my-projZect" in text, "name cursor remains in place after review", text
+
+
+def numbered_failure(cwd):
+    script = cwd / "pnpm"
+    script.write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 70 ]; do echo line-$i >&2; i=$((i+1)); done\necho REAL-ERROR >&2\nexit 1\n")
+    script.chmod(0o755)
+
+
+def failure_resize_scroll(cols, rows):
+    with Screen(cols, rows, numbered_failure, "create --name app") as s:
+        s.keys("Enter", "Enter", pause=0.2)
+        if not s.wait(lambda text: "installing failed" in text, 15): return False, "failure not shown", s.text()
+        s.tmux("resize-window", "-t", "u", "-x", "80", "-y", "24")
+        time.sleep(0.3)
+        s.keys(*(["Up"] * 90), pause=0.02)
+        s.tmux("resize-window", "-t", "u", "-x", "181", "-y", "49")
+        time.sleep(0.3)
+        before = s.text()
+        s.keys("Down", pause=0.2)
+        after = s.text()
+        return before != after, "failure scroll moves immediately after resize", before + "\n---\n" + after
+
+
+def long_failure_heading(cols, rows):
+    name = "a-rather-long-project-name-for-testing-layout-of-the-failure-screen-okay"
+    with Screen(cols, rows, numbered_failure, f"create --name {name}") as s:
+        s.keys("Enter", "Enter", pause=0.2)
+        if not s.wait(lambda text: "installing failed" in text or "was created, but" in text, 15): return False, "failure not shown", s.text()
+        text = s.text()
+        numbers = [int(x) for x in re.findall(r"line-(\d+)", text)]
+        consecutive = len(numbers) > 1 and all(b == a + 1 for a, b in zip(numbers, numbers[1:]))
+        return consecutive and "REAL-ERROR" in text and "To finish:" in text, "long failure heading keeps error output consecutive", text
+
+
+def progress_spacing(cols, rows):
+    with Screen(cols, rows, fake_manager("", 5), "create --name app") as s:
+        s.keys("Enter", "Enter", pause=0.2)
+        if not s.wait(lambda text: "Installing with" in text, 10): return False, "progress not shown", s.text()
+        text = s.text()
+        lines = text.splitlines()
+        footer = next((i for i, line in enumerate(lines) if "ctrl+c stop" in line), -1)
+        return footer > 0 and not lines[footer - 1].strip(), "progress footer has a blank line above it", text
+
+
 def wide_lock_reasons():
     with Screen(181, 49, args="create --preset medium,control-plane") as s:
         text = s.text()
@@ -496,7 +571,7 @@ def removed_preset_details(cols, rows):
 def failure_scroll(cols, rows):
     def prepare(cwd):
         script = cwd / "pnpm"
-        script.write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 70 ]; do echo line-$i; i=$((i+1)); done\nexit 1\n")
+        script.write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 70 ]; do echo line-$i >&2; i=$((i+1)); done\nexit 1\n")
         script.chmod(0o755)
     with Screen(cols, rows, prepare, "create --name app") as s:
         s.keys("Enter", "Enter", pause=0.2)
@@ -562,6 +637,12 @@ CHECKS = {
                         ("1 editing name", edit_name_middle),
                         ("1 repeated navigation", stable_navigation),
                         ("1 paste in name", paste_name_middle),
+                        ("1 long name layout", long_name_layout),
+                        ("2 paste control codes", paste_control_codes),
+                        ("11 name cursor after review", name_cursor_review),
+                        ("13 resize failure scroll", failure_resize_scroll),
+                        ("13 long failure heading", long_failure_heading),
+                        ("13 progress spacing", progress_spacing),
                         ("2 colored failure", colored_failure),
                         ("5 long details title", long_title),
                         ("19 removed preset details", removed_preset_details),

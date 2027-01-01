@@ -40,7 +40,12 @@ const scenarios = [
     "Return from review",
     "I open review and return to the feature list",
     "my position and choices remain",
-    ["11 review keeps place 80x24", "11 review keeps place 181x49"],
+    [
+      "11 review keeps place 80x24",
+      "11 review keeps place 181x49",
+      "11 name cursor after review 80x24",
+      "11 name cursor after review 181x49",
+    ],
   ],
   [
     "Confirm before discarding choices",
@@ -77,6 +82,29 @@ const scenarios = [
     "the package manager reports a colored error",
     "the failure screen shows the message without terminal codes",
     ["2 colored failure 80x24", "2 colored failure 181x49"],
+  ],
+  [
+    "Keep the display intact with a long name",
+    "I enter a long project name",
+    "the settings, feature rows, and borders remain visible",
+    ["1 long name layout 80x24", "1 long name layout 181x49"],
+  ],
+  [
+    "Paste a name containing terminal codes",
+    "I paste a name containing terminal control codes",
+    "the name displays without terminal codes",
+    ["2 paste control codes 80x24", "2 paste control codes 181x49"],
+  ],
+  [
+    "Read a failure after resizing",
+    "I scroll a long failure and resize the terminal",
+    "scrolling and the error lines remain correct",
+    [
+      "13 resize failure scroll 80x24",
+      "13 resize failure scroll 181x49",
+      "13 long failure heading 80x24",
+      "13 long failure heading 181x49",
+    ],
   ],
 ] as const;
 

@@ -192,6 +192,7 @@ function ConfiguratorApp({
   const [name, setName] = useState(
     options.command === "merge" ? (options.targetDirectory ?? ".") : (options.name ?? "my-project"),
   );
+  const [nameCursor, setNameCursor] = useState(name.length);
   const [packageManager, setPackageManager] = useState<PackageManager>(
     isPackageManager(options.packageManager) ? options.packageManager : "pnpm",
   );
@@ -473,10 +474,24 @@ function ConfiguratorApp({
   const reviewHeight = Math.max(1, height - 8 - warnings.length * 2);
   const lastOffset = Math.max(0, reviewRows.length - reviewHeight);
   const offset = Math.min(reviewOffset, lastOffset);
-  const failureLines = (failure ?? "")
+  const missingPnpm = progress.detail === "pnpm is not installed.";
+  const recovery =
+    progress.files === "done" && !missingPnpm
+      ? "\n\nTo finish:\n  cd " +
+        resolve(name) +
+        "\n  " +
+        (progress.install === "failed" ? packageManager + " install\n  " : "") +
+        packageManager +
+        " check"
+      : "";
+  const failureLines = ((failure ?? "") + recovery)
     .split("\n")
-    .flatMap((line) => line.match(new RegExp(`.{1,${Math.max(1, width - 4)}}`, "gu")) ?? [""]);
-  const failureHeight = Math.max(1, height - 15);
+    .flatMap((line) => line.match(new RegExp(`.{1,${Math.max(1, width - 2)}}`, "gu")) ?? [""]);
+  const detailRows =
+    progress.detail === undefined
+      ? 0
+      : Math.ceil((progress.detail.length + 6) / Math.max(1, width - 2));
+  const failureHeight = Math.max(1, height - 10 - detailRows);
   const maxFailureOffset = Math.max(0, failureLines.length - failureHeight);
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
@@ -487,7 +502,8 @@ function ConfiguratorApp({
     if (page === "failure") {
       if (key.name === "escape" || key.name === "return") onCancel(new Error(failure));
       if (key.name === "up") setFailureOffset((offset) => Math.min(maxFailureOffset, offset + 1));
-      if (key.name === "down") setFailureOffset((offset) => Math.max(0, offset - 1));
+      if (key.name === "down")
+        setFailureOffset((offset) => Math.max(0, Math.min(offset, maxFailureOffset) - 1));
       return;
     }
     if (key.name !== "escape" && escapeArmed) {
@@ -602,20 +618,18 @@ function ConfiguratorApp({
       failureLines.length -
         Math.min(failureOffset, Math.max(0, failureLines.length - failureHeight)),
     );
-    const missingPnpm = progress.detail === "pnpm is not installed.";
+    const failureSuffix =
+      " was created, but " + (progress.check === "failed" ? "checking" : "installing") + " failed";
+    const heading =
+      page === "failure"
+        ? progress.files !== "done"
+          ? "Could not create " + name
+          : fitLine(name, width - 2 - failureSuffix.length) + failureSuffix
+        : (options.command === "create" ? "Creating " : "Merging ") + name;
     return (
       <box flexDirection="column" width={width} height={height} padding={1}>
         <text>
-          <b>
-            {page === "failure"
-              ? progress.files !== "done"
-                ? "Could not create " + name
-                : name +
-                  " was created, but " +
-                  (progress.check === "failed" ? "checking" : "installing") +
-                  " failed"
-              : (options.command === "create" ? "Creating " : "Merging ") + name}
-          </b>
+          <b>{fitLine(heading, width - 2)}</b>
         </text>
         <text> </text>
         <StatusMessage
@@ -629,8 +643,10 @@ function ConfiguratorApp({
                   : "pending"
           }
         >
-          {progress.files === "done" ? "Files created" : "Creating files"}
-          {progress.files === "done" ? ` in ${resolve(name)}` : ""}
+          {fitLine(
+            progress.files === "done" ? `Files created in ${resolve(name)}` : "Creating files",
+            width - 6,
+          )}
         </StatusMessage>
         <StatusMessage
           variant={
@@ -646,7 +662,7 @@ function ConfiguratorApp({
           Installing with {packageManager}
           {progress.install === "running" ? "   " + elapsed : ""}
         </StatusMessage>
-        {progress.detail !== undefined && <text> {progress.detail}</text>}
+        {progress.detail !== undefined && <text>{"      " + progress.detail}</text>}
         <StatusMessage
           variant={
             progress.check === "done"
@@ -667,24 +683,20 @@ function ConfiguratorApp({
         </StatusMessage>
         {failure !== undefined && (
           <>
+            <text> </text>
             {failureLines.slice(Math.max(0, end - failureHeight), end).map((line, index) => (
               <text key={index}>{line || " "}</text>
             ))}
             {failureLines.length > failureHeight && <text>↑↓ scroll error output</text>}
-            {progress.files === "done" && !missingPnpm && (
-              <text>
-                {"To finish:\n  cd " +
-                  resolve(name) +
-                  "\n  " +
-                  (progress.install === "failed" ? packageManager + " install\n  " : "") +
-                  packageManager +
-                  " check"}
-              </text>
-            )}
             <text>enter or esc exit · ctrl+c quit</text>
           </>
         )}
-        {page === "progress" && <text>ctrl+c stop (keeps the files)</text>}
+        {page === "progress" && (
+          <>
+            <text> </text>
+            <text>ctrl+c stop (keeps the files)</text>
+          </>
+        )}
       </box>
     );
   }
@@ -724,6 +736,8 @@ function ConfiguratorApp({
         <text>{` ${focus === "name" ? "›" : " "} Name        `}</text>
         <TextInput
           value={name}
+          cursor={nameCursor}
+          onCursorChange={setNameCursor}
           focused={focus === "name"}
           width={24}
           onChange={(value) => {
@@ -857,6 +871,7 @@ function ConfiguratorApp({
         </box>
       </box>
       <text>
+        {hiddenAbove > 0 || hiddenBelow > 0 ? " " : ""}
         {hiddenAbove > 0 ? `↑ ${hiddenAbove} more   ` : ""}
         {hiddenBelow > 0 ? `↓ ${hiddenBelow} more features` : ""}
       </text>
@@ -939,4 +954,9 @@ function wrapReview(heading: string, value: string, width: number): string[] {
     lines.push(...parts.slice(1).map((part) => " ".repeat(indent) + part));
   }
   return lines;
+}
+
+function fitLine(value: string, width: number): string {
+  const limit = Math.max(1, width);
+  return value.length > limit ? value.slice(0, limit - 1) + "…" : value;
 }

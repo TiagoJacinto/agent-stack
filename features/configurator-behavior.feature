@@ -50,3 +50,18 @@ Feature: Operate the configurator in a terminal
     Given the built configurator is available
     When the package manager reports a colored error
     Then the failure screen shows the message without terminal codes
+
+  Scenario: Keep the display intact with a long name
+    Given the built configurator is available
+    When I enter a long project name
+    Then the settings, feature rows, and borders remain visible
+
+  Scenario: Paste a name containing terminal codes
+    Given the built configurator is available
+    When I paste a name containing terminal control codes
+    Then the name displays without terminal codes
+
+  Scenario: Read a failure after resizing
+    Given the built configurator is available
+    When I scroll a long failure and resize the terminal
+    Then scrolling and the error lines remain correct

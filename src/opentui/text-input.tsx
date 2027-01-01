@@ -7,7 +7,7 @@
  * and typed characters can come from the key sequence. See ./LICENSE.
  */
 import { useKeyboard, usePaste } from "@opentui/react";
-import { useEffect, useRef, useState } from "react";
+import { stripVTControlCharacters } from "node:util";
 
 import { useTheme } from "./theme.js";
 
@@ -17,6 +17,8 @@ export interface TextInputProps {
   placeholder?: string;
   focused?: boolean;
   width?: number;
+  cursor: number;
+  onCursorChange: (cursor: number) => void;
 }
 
 const typedCharacter = (key: {
@@ -39,63 +41,77 @@ export const TextInput = ({
   placeholder = "",
   focused = true,
   width = 40,
+  cursor,
+  onCursorChange,
 }: TextInputProps) => {
   const theme = useTheme();
-  const [cursorOffset, setCursorOffset] = useState(value.length);
-
-  const lastEdit = useRef(value);
-  useEffect(() => {
-    if (lastEdit.current !== value) setCursorOffset(value.length);
-    lastEdit.current = value;
-  }, [value]);
+  const cursorOffset = Math.min(cursor, value.length);
 
   useKeyboard((key) => {
     if (!focused) return;
     if (key.name === "left") {
-      setCursorOffset((offset) => Math.max(0, offset - 1));
+      onCursorChange(Math.max(0, cursorOffset - 1));
       return;
     }
     if (key.name === "right") {
-      setCursorOffset((offset) => Math.min(value.length, offset + 1));
+      onCursorChange(Math.min(value.length, cursorOffset + 1));
       return;
     }
     if (key.name === "backspace" || key.name === "delete") {
       if (cursorOffset === 0) return;
       const next = value.slice(0, cursorOffset - 1) + value.slice(cursorOffset);
-      setCursorOffset(cursorOffset - 1);
-      lastEdit.current = next;
+      onCursorChange(cursorOffset - 1);
       onChange?.(next);
       return;
     }
     const typed = typedCharacter(key);
     if (typed === undefined) return;
     const next = value.slice(0, cursorOffset) + typed + value.slice(cursorOffset);
-    setCursorOffset(cursorOffset + typed.length);
-    lastEdit.current = next;
+    onCursorChange(cursorOffset + typed.length);
     onChange?.(next);
   });
 
   usePaste((event) => {
     if (!focused) return;
-    const pasted = new TextDecoder().decode(event.bytes).replace(/[\r\n]/g, "");
+    const pasted = Array.from(stripVTControlCharacters(new TextDecoder().decode(event.bytes)))
+      .filter((character) => {
+        const code = character.codePointAt(0) ?? 0;
+        return code >= 32 && (code < 127 || code >= 160);
+      })
+      .join("");
     if (pasted.length === 0) return;
     const next = value.slice(0, cursorOffset) + pasted + value.slice(cursorOffset);
-    lastEdit.current = next;
-    setCursorOffset(cursorOffset + pasted.length);
+    onCursorChange(cursorOffset + pasted.length);
     onChange?.(next);
   });
 
   const display = value.length === 0 ? placeholder : value;
-  const before = display.slice(0, cursorOffset);
-  const cursorChar = cursorOffset < display.length ? display[cursorOffset] : "█";
-  const after = display.slice(cursorOffset + (cursorOffset < display.length ? 1 : 0));
+  const characters = Array.from(display);
+  const cursorColumn = Array.from(value.slice(0, cursorOffset)).length;
+  const position = focused ? cursorColumn : Math.max(0, characters.length - 1);
+  const start = position >= width ? position - width + 2 : 0;
+  const prefix = start > 0 ? "…" : "";
+  const visible = characters.slice(start, start + width - prefix.length);
+  const visibleCursor = cursorColumn - start;
+  const before = prefix + visible.slice(0, visibleCursor).join("");
+  const cursorChar = visible[visibleCursor] ?? "█";
+  const after = visible.slice(visibleCursor + 1).join("");
+  const shown = prefix + visible.join("");
 
   return (
     <text fg={focused ? theme.colors.primary : theme.colors.foreground}>
-      {focused ? before : display}
+      {focused ? before : shown}
       {focused ? <b>{cursorChar}</b> : null}
       {focused ? after : null}
-      {" ".repeat(Math.max(0, width - display.length))}
+      {" ".repeat(
+        Math.max(
+          0,
+          width -
+            prefix.length -
+            visible.length -
+            (focused && cursorColumn >= characters.length ? 1 : 0),
+        ),
+      )}
     </text>
   );
 };
