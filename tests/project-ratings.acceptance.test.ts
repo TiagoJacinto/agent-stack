@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { describeFeature, loadFeature } from "@amiceli/vitest-cucumber";
 import { expect } from "vitest";
 
+import packageJson from "../package.json" with { type: "json" };
 import minimumPresetFiles from "./fixtures/minimum-preset-files.json" with { type: "json" };
 
 // Names these scenarios fix for the implementation:
@@ -385,10 +386,12 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, BeforeEachScenario, After
         );
         const expectedFiles = {
           ...minimumPresetFiles,
-          ".agent-stack/manifest.json": minimumPresetFiles[".agent-stack/manifest.json"].replace(
-            /"at": "[^"]+"/g,
-            '"at": "<timestamp>"',
-          ),
+          ".agent-stack/manifest.json": minimumPresetFiles[".agent-stack/manifest.json"]
+            .replace(/"at": "[^"]+"/g, '"at": "<timestamp>"')
+            .replace(
+              '"agentStackVersion": "<package.json version>"',
+              `"agentStackVersion": "${packageJson.version}"`,
+            ),
         };
         expect({ ...actual, ".agent-stack/manifest.json": normalizedManifest }).toEqual(
           expectedFiles,
