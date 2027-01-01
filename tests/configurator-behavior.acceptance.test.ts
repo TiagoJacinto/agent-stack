@@ -124,13 +124,19 @@ const scenarios = [
   [
     "Keep the display intact beside a long directory notice",
     "I open a non-empty target from a long folder path",
-    "the notice, feature rows, and cursor remain visible",
+    "the notice, settings, feature rows, and cursor remain visible",
     [
       "1 long ASCII folder notice 80x24",
       "1 long ASCII folder notice 181x49",
       "1 long CJK folder notice 80x24",
       "1 long CJK folder notice 181x49",
     ],
+  ],
+  [
+    "Read details beside a capped directory notice",
+    "I select a strictness level from a non-empty target with a very long path",
+    "the notice, settings, details, feature rows, and cursor remain usable",
+    ["1 capped notice details 80x24", "1 capped notice details 181x49"],
   ],
   [
     "Review a wide folder path",

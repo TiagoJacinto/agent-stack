@@ -543,25 +543,88 @@ def progress_spacing(cols, rows):
 
 def long_folder_notice(cols, rows, wide):
     def prepare(cwd):
-        parts = ["界" * 30] * 3 if wide else ["client-projects-archive"] * 5
+        parts = ["界" * 30] * 5 if wide else ["client-projects-archive"] * 11
         directory = cwd.joinpath(*parts)
         directory.mkdir(parents=True)
         target = directory / "my-project"
         target.mkdir()
         (target / "keep.txt").write_text("existing")
         return directory
+    labels = ("Name", "Manager", "Strictness", "Include", "Ratings", "Features")
     with Screen(cols, rows, prepare) as s:
+        s.keys("Right", "Right", "Right", pause=0.15)
         initial = s.text()
         s.keys("Down", "Down", "Down", pause=0.1)
         bad = []
-        last = ""
+        last = initial
+        initial_ok = (
+            "Target directory is not empty:" in initial
+            and all(label in initial for label in labels)
+            and len(CURSOR.findall(initial)) == 1
+        )
         for index in range(45):
             s.keys("Down", pause=0.025)
             last = s.text()
             border = next((line for line in last.splitlines() if line.startswith("└") and "┘└" in line), "")
-            if len(CURSOR.findall(last)) != 1 or any(mark in border for mark in ("[ ]", "[✓]", "›", "█")):
+            if (
+                len(CURSOR.findall(last)) != 1
+                or not all(label in last for label in labels)
+                or "Target directory is not empty:" not in last
+                or any(mark in border for mark in ("[ ]", "[✓]", "›", "█"))
+            ):
                 bad.append(index)
-        return "not empty" in initial and not bad, f"long {'CJK' if wide else 'ASCII'} folder notice preserves cursor and borders; failures {bad}", initial + "\n---\n" + last
+        return initial_ok and not bad, f"long {'CJK' if wide else 'ASCII'} folder notice with Medium preserves rows, cursor and borders; failures {bad}", initial + "\n---\n" + last
+
+
+def capped_notice_details(cols, rows):
+    def prepare(cwd):
+        parts = ["client-projects-archive"] * 35
+        directory = cwd.joinpath(*parts)
+        directory.mkdir(parents=True)
+        target = directory / "my-project"
+        target.mkdir()
+        (target / "keep.txt").write_text("existing")
+        return directory
+    labels = ("Name", "Manager", "Strictness", "Include", "Ratings", "Features")
+    with Screen(cols, rows, prepare) as s:
+        s.keys("Right", "Right", "Right", pause=0.15)
+        top = s.text()
+        lines = top.splitlines()
+        top_border = next((i for i, line in enumerate(lines) if line.startswith("┌") and "┐┌" in line), -1)
+        bottom_border = next((i for i, line in enumerate(lines) if line.startswith("└") and "┘└" in line), -1)
+        between = lines[top_border + 1:bottom_border] if 0 <= top_border < bottom_border else []
+        has_more_below = re.search(r"↓\s+\d+\s+more features", top) is not None
+        list_ok = bool(between) and all("││" in line for line in between) and any(
+            mark in line.split("││")[0] for line in between for mark in ("[ ]", "[✓]")
+        )
+        if has_more_below:
+            list_ok = list_ok and all(
+                any(mark in line.split("││")[0] for mark in ("[ ]", "[✓]")) for line in between
+            )
+        layout_ok = (
+            all(label in top for label in labels)
+            and "Target directory is not empty:" in top
+            and re.search(r"› Strictness", top) is not None
+            and len(CURSOR.findall(top)) == 1
+            and list_ok
+        )
+        hint = "PgUp/PgDn scroll" in top
+        if hint:
+            s.keys(*(["PageDown"] * 8), pause=0.05)
+            bottom = s.text()
+            scrolled = (
+                "production projects." in bottom
+                and all(label in bottom for label in labels)
+                and len(CURSOR.findall(bottom)) == 1
+            )
+            s.keys(*(["PageUp"] * 8), pause=0.05)
+            restored = s.text()
+            scrolled = scrolled and "How tightly agents are" in restored
+        else:
+            scrolled = "production projects." in top
+        if cols == 80:
+            scrolled = scrolled and hint and "…" in top
+        return layout_ok and scrolled, "capped notice keeps settings and rows visible while details remain reachable", top + "\n---\n" + (bottom if hint else top)
 
 
 def wide_review_path(cols, rows):
@@ -708,6 +771,7 @@ CHECKS = {
                         ("1 long name layout", long_name_layout),
                         ("1 long ASCII folder notice", lambda c,r: long_folder_notice(c,r,False)),
                         ("1 long CJK folder notice", lambda c,r: long_folder_notice(c,r,True)),
+                        ("1 capped notice details", capped_notice_details),
                         ("14 wide review path", wide_review_path),
                         ("2 paste control codes", paste_control_codes),
                         ("11 name cursor after review", name_cursor_review),

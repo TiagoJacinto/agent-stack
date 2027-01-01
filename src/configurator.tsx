@@ -225,6 +225,7 @@ function ConfiguratorApp({
   });
   const [controller] = useState(() => new AbortController());
   const [reviewOffset, setReviewOffset] = useState(0);
+  const [detailOffset, setDetailOffset] = useState(0);
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     if (page !== "progress") return;
@@ -342,8 +343,21 @@ function ConfiguratorApp({
             .flatMap((line) => wrapTerminalLine(line, Math.max(1, width))),
     [notice, width],
   );
-  const treeHeight = Math.max(4, height - 10 - noticeLines.length);
+  const remainingHeight = Math.max(0, height - 10);
+  const minTreeHeight = Math.min(4, remainingHeight);
+  const maxNoticeLines = Math.max(0, remainingHeight - minTreeHeight);
+  const shownNoticeLines =
+    noticeLines.length > maxNoticeLines
+      ? maxNoticeLines === 0
+        ? []
+        : [
+            ...noticeLines.slice(0, maxNoticeLines - 1),
+            fitLine((noticeLines[maxNoticeLines - 1] ?? "") + "…", Math.max(1, width)),
+          ]
+      : noticeLines;
+  const treeHeight = Math.max(minTreeHeight, remainingHeight - shownNoticeLines.length);
   const detailsWidth = Math.max(22, Math.floor(width * 0.34));
+  const detailsInnerWidth = Math.max(1, detailsWidth - 2);
   const chosenCount = selection.features.filter((feature) =>
     tree.some(function contains(node): boolean {
       return node.value === feature || (node.children ?? []).some(contains);
@@ -381,6 +395,22 @@ function ConfiguratorApp({
   const titleLimit = Math.max(4, detailsWidth - 4);
   const shortTitle =
     detailTitle.length > titleLimit ? detailTitle.slice(0, titleLimit - 1) + "…" : detailTitle;
+  const detailText = details.lines.join("\n");
+  const detailSourceRows = [
+    ...(detailTitle.length > titleLimit ? wrapWords(detailTitle, detailsInnerWidth) : []),
+    ...details.lines.flatMap((line) => wrapWords(line, detailsInnerWidth)),
+  ];
+  const detailHasScroll = detailSourceRows.length > treeHeight;
+  const detailViewport = detailHasScroll ? Math.max(1, treeHeight - 1) : Math.max(1, treeHeight);
+  const lastDetailOffset = Math.max(0, detailSourceRows.length - detailViewport);
+  const detailScroll = Math.min(detailOffset, lastDetailOffset);
+  const visibleDetailRows = detailSourceRows.slice(detailScroll, detailScroll + detailViewport);
+  useEffect(() => {
+    setDetailOffset(0);
+  }, [detailTitle, detailText]);
+  useEffect(() => {
+    setDetailOffset((current) => Math.min(current, lastDetailOffset));
+  }, [lastDetailOffset]);
 
   const markChanged = (): void => {
     setError(undefined);
@@ -537,6 +567,12 @@ function ConfiguratorApp({
       if (key.name === "return") void startWork();
       if (key.name === "down") setReviewOffset(Math.min(offset + 1, lastOffset));
       if (key.name === "up") setReviewOffset(Math.max(0, offset - 1));
+      return;
+    }
+    if (key.name === "pageup" || key.name === "pagedown") {
+      const step = Math.max(1, detailViewport - 1);
+      const delta = key.name === "pageup" ? -1 : 1;
+      setDetailOffset(Math.max(0, Math.min(lastDetailOffset, detailScroll + delta * step)));
       return;
     }
     if (key.name === "tab") {
@@ -810,16 +846,19 @@ function ConfiguratorApp({
           </text>
         ))}
       </box>
-      {noticeLines.map((line, index) => (
+      {shownNoticeLines.map((line, index) => (
         <text key={index}>{line || " "}</text>
       ))}
-      <box flexDirection="row" flexGrow={1}>
+      <box flexDirection="row" height={treeHeight + 2} flexShrink={0} overflow="hidden">
         <box
           flexDirection="column"
           flexGrow={1}
+          height={treeHeight + 2}
+          flexShrink={0}
           border
           borderStyle="single"
           title={`Features (${chosenCount} of ${featureCatalog.length} chosen)`}
+          overflow="hidden"
         >
           <ScrollView
             height={treeHeight}
@@ -870,14 +909,23 @@ function ConfiguratorApp({
         <box
           flexDirection="column"
           width={detailsWidth}
+          height={treeHeight + 2}
+          flexShrink={0}
           border
           borderStyle="single"
           title={shortTitle}
+          overflow="hidden"
         >
-          {detailTitle.length > titleLimit && <text>{detailTitle}</text>}
-          {details.lines.map((line, index) => (
-            <text key={index}>{line}</text>
+          {visibleDetailRows.map((line, index) => (
+            <text key={`${detailScroll + index}:${line}`}>{line || " "}</text>
           ))}
+          {detailHasScroll && treeHeight >= 2 && (
+            <text>
+              {(detailScroll > 0 ? "↑" : " ") +
+                (detailScroll < lastDetailOffset ? "↓" : " ") +
+                " PgUp/PgDn scroll"}
+            </text>
+          )}
         </box>
       </box>
       <text>
@@ -982,6 +1030,27 @@ function fitLine(value: string, width: number): string {
   return terminalWidth(value) > limit
     ? (wrapTerminalLine(value, Math.max(1, limit - 1))[0] ?? "") + "…"
     : value;
+}
+
+/** Wraps prose at spaces, splitting a word only when it exceeds the row. */
+function wrapWords(value: string, limit: number): string[] {
+  if (value.length === 0) return [""];
+  const rows: string[] = [];
+  let row = "";
+  for (const word of value.split(" ")) {
+    for (const part of wrapTerminalLine(word, limit)) {
+      if (row.length === 0) {
+        row = part;
+      } else if (terminalWidth(row) + 1 + terminalWidth(part) <= limit) {
+        row += " " + part;
+      } else {
+        rows.push(row);
+        row = part;
+      }
+    }
+  }
+  rows.push(row);
+  return rows;
 }
 
 /** Breaks failure output into rows measured in terminal columns. */

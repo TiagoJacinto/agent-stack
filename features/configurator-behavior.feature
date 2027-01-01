@@ -74,7 +74,12 @@ Feature: Operate the configurator in a terminal
   Scenario: Keep the display intact beside a long directory notice
     Given the built configurator is available
     When I open a non-empty target from a long folder path
-    Then the notice, feature rows, and cursor remain visible
+    Then the notice, settings, feature rows, and cursor remain visible
+
+  Scenario: Read details beside a capped directory notice
+    Given the built configurator is available
+    When I select a strictness level from a non-empty target with a very long path
+    Then the notice, settings, details, feature rows, and cursor remain usable
 
   Scenario: Review a wide folder path
     Given the built configurator is available
