@@ -344,6 +344,11 @@ function mergeManifest(existingContent: string, generatedContent: string): strin
     ...(existing.initialPreset !== undefined && generated.initialPreset === undefined
       ? { initialPreset: existing.initialPreset }
       : {}),
+    ...(generated.presets === undefined && existing.presets !== undefined
+      ? { presets: existing.presets }
+      : generated.presets !== undefined && existing.presets !== undefined
+        ? { presets: [...new Set([...existing.presets, ...generated.presets])] }
+        : {}),
     resolutionHistory: history,
     ...(generated.ratings === undefined && existing.ratings !== undefined
       ? { ratings: existing.ratings }

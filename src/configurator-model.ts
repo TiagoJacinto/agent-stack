@@ -5,8 +5,11 @@ import {
   interactiveSelectionState,
   linterFeatures,
   packageManagers,
-  presetSelection,
+  combinedPresetSelection,
+  combinedRequested,
+  parsePresetList,
   presets,
+  strictnessLevels,
   resolveCapabilities,
   type FeatureSelection,
   type OptionalFeatureId,
@@ -166,7 +169,10 @@ export function resolveConfiguratorSelection(options: {
   readonly without: readonly SuggestionId[];
 }): FeatureSelection {
   if (options.preset !== undefined) {
-    return presetSelection(options.preset, options.packageManager);
+    const extra = options.selected.filter(
+      (feature) => !combinedRequested([options.preset!]).includes(feature),
+    );
+    return combinedPresetSelection([options.preset], options.packageManager, extra);
   }
   const requested = effectiveRequested(options.selected, options.ratings, options.without);
   const selection = createFeatureSelection(requested, options.packageManager);
@@ -187,7 +193,7 @@ export function cycleValue<T>(values: readonly T[], current: T, direction: numbe
 }
 
 export function cyclePreset(current: Preset | undefined, direction: number): Preset | undefined {
-  const values: readonly (Preset | undefined)[] = [undefined, ...presets];
+  const values: readonly (Preset | undefined)[] = [undefined, ...strictnessLevels];
   const index = values.indexOf(current);
   const next = (index + direction + values.length) % values.length;
   return values[next];
@@ -291,5 +297,5 @@ function featureForSuggestion(suggestion: Suggestion): OptionalFeatureId | undef
     : undefined;
 }
 
-export { packageManagers, presets, ratingNames };
+export { combinedRequested, packageManagers, parsePresetList, presets, ratingNames };
 export type { OptionalFeatureId, PackageManager, Preset, RatingName, Ratings };

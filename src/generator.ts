@@ -77,7 +77,7 @@ export async function generateProject(options: GenerateProjectOptions): Promise<
   await mkdir(directory, { recursive: true });
   await writeFiles(directory, files);
 
-  const rating = options.selection.mode === "features" ? options.selection.rating : undefined;
+  const rating = options.selection.rating;
   return {
     directory,
     files: Object.keys(files).sort(),
@@ -160,11 +160,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
         ? [...whole.features, "vitest"]
         : whole.features,
   };
-  const rating = mergeRatingRecords(
-    installed?.rating,
-    selection.mode === "features" ? selection.rating : undefined,
-    recorded.features,
-  );
+  const rating = mergeRatingRecords(installed?.rating, selection.rating, recorded.features);
   const entries = await readdir(directory);
   const tests = { tests: entries.includes("tests") };
   const scripts = mergedScripts(
@@ -191,9 +187,7 @@ export async function mergeProject(options: GenerateProjectOptions): Promise<Gen
       removedFeatures(present, earlier).includes(feature),
   );
   const stableFiles =
-    hasNewFeature ||
-    (selection.mode === "features" && selection.rating !== undefined) ||
-    installed?.schemaVersion !== 2
+    hasNewFeature || selection.rating !== undefined || installed?.schemaVersion !== 2
       ? mergeFiles
       : Object.fromEntries(
           Object.entries(mergeFiles).filter(
@@ -286,6 +280,7 @@ const ciWorkflow = ".github/workflows/ci.yml";
 
 function isManagedControlPlanePath(path: string): boolean {
   return (
+    path === "src/app.tsx" ||
     path === "src/App.tsx" ||
     path.startsWith("src/control-plane/") ||
     path === "tools/control-plane-smoke.ts" ||

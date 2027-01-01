@@ -185,8 +185,10 @@ describe("initial control-plane, UI, and verification capabilities", () => {
     );
   });
 
-  it("leaves every new capability out of every existing preset", () => {
-    for (const preset of presets) {
+  it("leaves every new capability out of every strictness level", () => {
+    for (const preset of presets.filter((name) =>
+      ["minimum", "low", "medium", "high", "maximum"].includes(name),
+    )) {
       const selection = presetSelection(preset);
       expect(
         selection.features.filter((id) => (newCapabilities as readonly string[]).includes(id)),

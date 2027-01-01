@@ -1253,7 +1253,7 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
         expect(packageJson.devDependencies).toHaveProperty("@vitejs/plugin-react");
         expect(packageJson.engines.node).toBe(">=22.12");
         expect(packageJson.scripts).toMatchObject({ dev: "vite", build: "vite build" });
-        await expectFiles(project, ["index.html", "src/App.tsx", "src/main.tsx", "vite.config.ts"]);
+        await expectFiles(project, ["index.html", "src/app.tsx", "src/main.tsx", "vite.config.ts"]);
       });
 
       And("neither React Compiler integration is configured", async () => {

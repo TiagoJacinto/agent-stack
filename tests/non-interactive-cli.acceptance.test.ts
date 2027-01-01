@@ -29,7 +29,7 @@ async function runCli(args: string[], cwd: string, input = ""): Promise<Result> 
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error(`CLI did not finish: ${args.join(" ")}\n${stdout}\n${stderr}`));
-    }, 10_000);
+    }, 180_000);
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString();
     });
@@ -328,8 +328,8 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
         "the feature is unknown": /Unknown feature|unknown feature/i,
         "the package manager is unsupported":
           /Unknown package manager|unsupported package manager/i,
-        "presets and individual selections cannot be combined":
-          /cannot be combined|mutually exclusive/i,
+        "two strictness levels cannot be combined": /strictness levels cannot be combined/i,
+        "the preset is unknown": /Unknown preset/i,
         "React Compiler integrations are mutually exclusive":
           /React Compiler integrations are mutually exclusive/i,
         "the selected combination is unsupported": /unsupported|not supported/i,
@@ -389,30 +389,30 @@ describeFeature(feature, ({ Scenario, ScenarioOutline, AfterEachScenario }) => {
     });
   });
 
-  ScenarioOutline(
-    "Reject combining a preset with explicit features",
-    ({ Given, When, Then, And }, example) => {
-      // result verification
-      Given("an empty workspace for a new project", async () => {
-        workspace = await mkdtemp(join(tmpdir(), "agent-stack-flags-"));
-      });
-      When("I run agent-stack with {string} without --no-interactive", async () => {
-        const args = example.arguments.split(/\s+/).filter(Boolean);
-        project = join(workspace, args[0] ?? "missing-project");
-        result = await runCli(args, workspace);
-      });
-      Then("the command fails without asking questions", () => {
-        expect(result.code).not.toBe(0);
-        expect(result.stdout).toBe("");
-      });
-      And("the error explains {string}", async () => {
-        expect(result.stderr).toContain(example.problem);
-      });
-      And("the command does not generate a project", async () => {
-        expect(await readdir(workspace)).toEqual([]);
-      });
-    },
-  );
+  Scenario("Combine a preset with an extra feature", ({ Given, When, Then, And }) => {
+    Given("an empty workspace for a new project", async () => {
+      workspace = await mkdtemp(join(tmpdir(), "agent-stack-flags-"));
+    });
+    When(
+      "I run agent-stack with {string} without --no-interactive",
+      async (_context, args: string) => {
+        project = join(workspace, "flagged-project");
+        result = await runCli(argumentsFrom(args), workspace);
+      },
+    );
+    Then("the command succeeds without asking questions", () => {
+      expect(result.code, result.stderr).toBe(0);
+    });
+    And("the generated project includes Medium and typed errors", async () => {
+      expect((await manifest()).features).toEqual(
+        expect.arrayContaining(["strict-lint", "strict-types", "typed-errors"]),
+      );
+      expect((await manifest()).features).not.toContain("mutation-testing");
+    });
+    And("installing dependencies and running the project checks succeeds", async () => {
+      await checkProject();
+    });
+  });
 
   async function manifest(): Promise<Manifest> {
     return JSON.parse(await readFile(join(project, ".agent-stack/manifest.json"), "utf8"));

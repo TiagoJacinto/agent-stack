@@ -11,15 +11,17 @@ import { promisify } from "node:util";
 
 import { ensureTargetDirectoryIsEmpty, generateProject, mergeProject } from "./generator.js";
 import {
+  combinedPresetSelection,
+  combinedRequested,
   createFeatureSelection,
   featureCatalog,
   linterFeatures,
   packageManagers,
+  parsePresetList,
   type PackageManager,
-  presetSelection,
-  presets,
   omitFeatures,
   selectionWarnings,
+  type FeatureSelection,
   type OptionalFeatureId,
 } from "./catalog.js";
 import {
@@ -76,7 +78,8 @@ async function main(): Promise<void> {
       "Usage: create-better-agent-stack [create|merge] [directory] [options]\n\n" +
         "Interactive commands open a one-screen OpenTUI configurator on Bun (>=1.3.14). Non-TTY commands require flags and never prompt.\n" +
         "Flag-only use stays available on Node (>=24). If the screen looks wrong, cancel and rerun with --no-interactive plus --preset or --features.\n" +
-        "Options: --name <name> --preset <minimum|low|medium|high|maximum> --features <ids> --package-manager <pnpm|bun> --no-interactive\n" +
+        "Options: --name <name> --preset <minimum|low|medium|high|maximum|web-app|control-plane|ui-kit|browser-tests> --features <ids> --package-manager <pnpm|bun> --no-interactive\n" +
+        "A --preset value is a comma-separated list: at most one strictness level, plus any Include presets.\n" +
         "Ratings: --danger --complexity --vagueness --exposure --without <ids>\n" +
         "The default package manager is pnpm and must already be on PATH. If it is missing, the generated project is kept and the command exits 1.\n",
     );
@@ -112,7 +115,9 @@ async function main(): Promise<void> {
     options.nonInteractive || options.preset !== undefined || !stdin.isTTY
       ? []
       : ratingNames.filter((name) => options.ratings[name] === undefined);
-  checkDeclined(options.without, options.ratings, preselectedFeatures, unasked);
+  const presetFeatures =
+    options.preset === undefined ? [] : combinedRequested(parsePresetList(options.preset));
+  checkDeclined(options.without, options.ratings, preselectedFeatures, unasked, presetFeatures);
   if (preselectedFeatures.length > 0) {
     createFeatureSelection(preselectedFeatures);
   }
@@ -139,7 +144,7 @@ async function main(): Promise<void> {
     ) {
       throw new Error("Project directory is required.");
     }
-    let selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>;
+    let selection: FeatureSelection;
     let ratings = options.ratings;
     let declined: ReadonlySet<SuggestionId> = new Set(options.without);
     let packageManagerExplicit = options.packageManager !== undefined;
@@ -186,7 +191,7 @@ async function main(): Promise<void> {
       packageManagerExplicit = configured.packageManagerExplicit;
     }
     const rating = ratingRecord(ratings, selection.features, declined);
-    if (selection.mode === "features") selection = { ...selection, rating };
+    if (rating !== undefined) selection = { ...selection, rating };
     if (targetDirectory === undefined || targetDirectory.length === 0) {
       throw new Error(
         options.command === "merge"
@@ -204,7 +209,7 @@ async function main(): Promise<void> {
           });
     const origin =
       selection.mode === "preset"
-        ? `the ${capitalize(selection.preset)} preset`
+        ? `the ${(selection.presets ?? [selection.preset]).filter(Boolean).join(", ")} preset`
         : "selected features";
 
     if (rating !== undefined) {
@@ -386,14 +391,7 @@ function parseArguments(arguments_: readonly string[]): CliOptions {
   } else if (name !== undefined) {
     throw new Error("--name can only be used when creating a project.");
   }
-  if (preset !== undefined && features !== undefined) {
-    throw new Error("--preset and --features cannot be combined.");
-  }
-  if (preset !== undefined && (Object.keys(ratings).length > 0 || without.length > 0)) {
-    throw new Error(
-      "--preset and rating options (--danger, --complexity, --vagueness, --exposure, --without) cannot be combined.",
-    );
-  }
+  if (preset !== undefined) parsePresetList(preset);
   return {
     command,
     targetDirectory,
@@ -466,27 +464,42 @@ function validateProjectName(name: string): void {
 }
 
 function selectPreset(value: string, packageManagerValue?: string) {
-  if (!(presets as readonly string[]).includes(value)) {
-    throw new Error(`Unknown preset "${value}". Available presets: ${presets.join(", ")}.`);
-  }
-  return presetSelection(
-    value as (typeof presets)[number],
-    selectPackageManager(packageManagerValue),
-  );
+  return combinedPresetSelection(parsePresetList(value), selectPackageManager(packageManagerValue));
 }
 
 export function selectNonInteractive(
   options: CliOptions,
   requestedFeatures: readonly OptionalFeatureId[],
 ) {
-  if (options.preset !== undefined && options.features !== undefined) {
-    throw new Error("A preset and individual features cannot be combined.");
+  const packageManager = selectPackageManager(options.packageManager);
+  const declinedFeatures = options.without.filter((id): id is OptionalFeatureId =>
+    featureCatalog.some((feature) => feature.id === id),
+  );
+  if (options.preset !== undefined) {
+    const chosen = parsePresetList(options.preset);
+    const extra = withSuggestions(
+      requestedFeatures,
+      suggestions(options.ratings),
+      new Set(options.without),
+    );
+    let selection = combinedPresetSelection(chosen, packageManager, extra, declinedFeatures);
+    if (selection.requested.includes("ultracite") && !hasSelectedLinter(selection.requested)) {
+      selection = combinedPresetSelection(
+        chosen,
+        packageManager,
+        [...extra, "oxlint"],
+        declinedFeatures,
+      );
+      selection = { ...selection, requested: combinedRequested(chosen, extra, declinedFeatures) };
+    }
+    return selection;
   }
 
-  const packageManager = selectPackageManager(options.packageManager);
-  if (options.preset !== undefined) return selectPreset(options.preset, packageManager);
-
-  if (options.features === undefined && Object.keys(options.ratings).length === 0) {
+  if (
+    options.features === undefined &&
+    Object.keys(options.ratings).length === 0 &&
+    options.without.length === 0
+  ) {
     throw new Error(
       "A preset or explicit feature selection is required in non-interactive mode. A rating also selects features.",
     );
@@ -495,13 +508,15 @@ export function selectNonInteractive(
     requestedFeatures,
     suggestions(options.ratings),
     new Set(options.without),
-  );
+  ).filter((feature) => !declinedFeatures.includes(feature));
   const selection = createFeatureSelection(requested, packageManager);
+  const withOmitted =
+    declinedFeatures.length === 0 ? selection : { ...selection, omitted: declinedFeatures };
   if (requested.includes("ultracite") && !hasSelectedLinter(requested)) {
     const withDefaultBackend = createFeatureSelection([...requested, "oxlint"], packageManager);
-    return { ...withDefaultBackend, requested: selection.requested };
+    return { ...withDefaultBackend, requested: selection.requested, omitted: withOmitted.omitted };
   }
-  return selection;
+  return withOmitted;
 }
 
 /** Accepted instructions live in AGENTS.md, which the agent-context feature generates. */
@@ -524,15 +539,11 @@ function selectPackageManager(value?: string): PackageManager {
   throw new Error(`Unknown package manager "${value}". Available: ${packageManagers.join(", ")}.`);
 }
 
-function capitalize(value: string): string {
-  return `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
-}
-
 function recreateCommand(options: {
   readonly command: "create" | "merge";
   readonly targetDirectory: string;
   readonly projectName: string | undefined;
-  readonly selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>;
+  readonly selection: FeatureSelection;
   readonly ratings: Ratings;
   readonly declined: ReadonlySet<SuggestionId>;
 }): string {
@@ -541,26 +552,34 @@ function recreateCommand(options: {
       ? shellQuote(options.targetDirectory)
       : `--name ${shellQuote(options.projectName ?? options.targetDirectory.split("/").at(-1) ?? "my-project")}`;
   const parts = ["create-better-agent-stack", options.command, target, "--no-interactive"];
-  if (options.selection.mode === "preset") {
-    parts.push(`--preset ${options.selection.preset}`);
-  } else {
+  const chosen = options.selection.presets ?? [];
+  if (chosen.length > 0) {
+    parts.push(`--preset ${chosen.join(",")}`);
+  }
+  const extra = options.selection.requested.filter(
+    (feature) => !combinedRequested(chosen).includes(feature),
+  );
+  if (chosen.length === 0) {
     const requested = options.selection.features.filter((feature): feature is OptionalFeatureId =>
       featureCatalog.some((entry) => entry.id === feature),
     );
     parts.push(`--features ${requested.join(",") || "none"}`);
-    for (const name of ratingNames) {
-      const value = options.ratings[name];
-      if (value !== undefined) parts.push(`--${name} ${value}`);
-    }
-    const suggested = new Set(suggestions(options.ratings).map(({ id }) => id));
-    const declined = [...options.declined].filter((id) => {
-      if (!suggested.has(id)) return false;
-      if (isInstruction(id)) return true;
-      return !requested.includes(id);
-    });
-    if (declined.length > 0) {
-      parts.push(`--without ${declined.join(",")}`);
-    }
+  } else if (extra.length > 0) {
+    parts.push(`--features ${extra.join(",")}`);
+  }
+  for (const name of ratingNames) {
+    const value = options.ratings[name];
+    if (value !== undefined) parts.push(`--${name} ${value}`);
+  }
+  const suggested = new Set(suggestions(options.ratings).map(({ id }) => id));
+  const declined = [...options.declined].filter((id) => {
+    if (options.selection.omitted.includes(id as OptionalFeatureId)) return true;
+    if (!suggested.has(id)) return false;
+    if (isInstruction(id)) return true;
+    return !options.selection.requested.includes(id as OptionalFeatureId);
+  });
+  if (declined.length > 0) {
+    parts.push(`--without ${declined.join(",")}`);
   }
   parts.push(`--package-manager ${options.selection.packageManager}`);
   return parts.join(" ");
@@ -594,7 +613,7 @@ function hasSelectedLinter(selected: readonly OptionalFeatureId[]): boolean {
 
 async function confirmSelectionWarnings(
   input: InputReader,
-  selection: ReturnType<typeof createFeatureSelection> | ReturnType<typeof selectPreset>,
+  selection: FeatureSelection,
   nonInteractive: boolean,
 ) {
   const warnings = selectionWarnings(selection);

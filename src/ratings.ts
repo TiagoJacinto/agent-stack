@@ -133,10 +133,12 @@ export function checkDeclined(
   ratings: Ratings,
   features: readonly OptionalFeatureId[],
   unasked: readonly RatingName[] = [],
+  removable: readonly OptionalFeatureId[] = [],
 ): void {
   const possible = new Set<string>([
     ...suggestions(ratings).map(({ id }) => id),
     ...unasked.flatMap((rating) => [...policy[rating].medium, ...policy[rating].high]),
+    ...removable,
   ]);
   const selected = declined.find((id) => (features as readonly string[]).includes(id));
   if (selected !== undefined) {

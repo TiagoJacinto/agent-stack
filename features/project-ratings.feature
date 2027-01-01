@@ -79,11 +79,12 @@ Feature: Choose quality checks from project ratings
       | danger    | -1      |
       | vagueness | unknown |
 
-  Scenario: Reject combining a preset with ratings
+  Scenario: Combine a preset with ratings
     Given an empty workspace for a new project
     When I create "mixed-project" non-interactively with the Minimum preset and danger 8
-    Then the command fails because presets and ratings cannot be combined
-    And no project files are written
+    Then the generated project includes the Minimum features
+    And danger adds strict-types, strict-lint, typed-errors, mutation-testing, and independent review
+    And installing dependencies and running the project checks succeeds
 
   Scenario: Leave the Minimum preset unchanged
     Given an empty workspace for a new project

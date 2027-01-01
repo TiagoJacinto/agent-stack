@@ -91,7 +91,7 @@ describe("generateProject", () => {
     const selections = [mediumSelection, highSelection, maximumSelection] as const;
 
     for (const selection of selections) {
-      const targetDirectory = join(workspace, selection.preset);
+      const targetDirectory = join(workspace, selection.preset ?? "preset");
       await generateProject({ targetDirectory, selection });
       const policy = JSON.parse(
         await readFile(join(targetDirectory, ".agent-stack/shipping-gates.json"), "utf8"),

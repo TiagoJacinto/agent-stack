@@ -11,6 +11,7 @@ import {
 } from "./catalog.js";
 import {
   catalogTree,
+  combinedRequested,
   cyclePreset,
   cycleRating,
   cycleValue,
@@ -18,6 +19,7 @@ import {
   formatRating,
   isPackageManager,
   isPreset,
+  parsePresetList,
   packageManagers,
   ratingNames,
   resolveConfiguratorSelection,
@@ -147,17 +149,21 @@ function ConfiguratorApp({
     isPackageManager(options.packageManager) ? options.packageManager : "pnpm",
   );
   const [packageManagerChanged, setPackageManagerChanged] = useState(false);
+  const chosenPresets = (() => {
+    if (options.preset === undefined) return [];
+    try {
+      return [...parsePresetList(options.preset)];
+    } catch {
+      return [];
+    }
+  })();
   const [preset, setPreset] = useState<Preset | undefined>(
-    isPreset(options.preset) ? options.preset : undefined,
+    chosenPresets.find((name) => ["minimum", "low", "medium", "high", "maximum"].includes(name)) ??
+      chosenPresets[0],
   );
   const [selected, setSelected] = useState<OptionalFeatureId[]>(() => {
-    if (isPreset(options.preset)) {
-      return [
-        ...presetSelection(
-          options.preset,
-          isPackageManager(options.packageManager) ? options.packageManager : "pnpm",
-        ).requested,
-      ];
+    if (chosenPresets.length > 0) {
+      return [...combinedRequested(chosenPresets, options.features)];
     }
     return [...new Set(options.features)];
   });

@@ -259,8 +259,6 @@ describe("rating options", () => {
     ["--complexity=huge", /--complexity.*0 to 10/],
     ["--vagueness=", /--vagueness.*0 to 10/],
     ["--exposure 10.1", /--exposure.*0 to 10/],
-    ["--preset minimum --danger 8", /preset.*rating.*cannot be combined/],
-    ["--preset minimum --without gitleaks", /preset.*rating.*cannot be combined/],
     ["--danger 8 --without nonsense", /Unknown item/],
     ["--danger 8 --without property-testing", /no given rating suggests/],
     ["--without gitleaks", /no given rating suggests/],

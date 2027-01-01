@@ -46,7 +46,7 @@ export function projectFiles(
     examples,
     whole = selection,
     scripts = projectScripts(whole),
-    rating = selection.mode === "features" ? selection.rating : undefined,
+    rating = selection.rating,
     operation = "create",
   }: {
     /** Example code and its tests, which a new project starts with and a merge leaves out. */
@@ -104,8 +104,8 @@ export function projectFiles(
     const main = files["src/main.tsx"];
     if (main !== undefined) {
       files["src/main.tsx"] = main.replace(
-        'import { App } from "./App";',
-        'import "./index.css";\n\nimport { App } from "./App";',
+        'import { App } from "./app";',
+        'import "./index.css";\n\nimport { App } from "./app";',
       );
     }
   }
@@ -113,7 +113,7 @@ export function projectFiles(
   if (examples) Object.assign(files, exampleFiles(selection));
   Object.assign(files, controlPlaneTestFiles(projectSelection));
 
-  if (selection.mode === "preset") {
+  if (shippingGates(selection).length > 0) {
     files[".agent-stack/shipping-gates.json"] = shippingGatePolicy(selection);
   }
 
@@ -521,30 +521,36 @@ function viteReactFiles(selection: FeatureSelection): Readonly<Record<string, st
         </body>
       </html>
     `,
-    "src/App.tsx": text`
+    "src/app.tsx": text`
       import { useState } from "react";
 
-      export function App() {
+      export const App = () => {
         const [count, setCount] = useState(0);
 
         return (
           <main>
             <h1>Vite + React</h1>
-            <button onClick={() => setCount((current) => current + 1)}>
+            <button
+              onClick={() => {
+                setCount((current) => current + 1);
+              }}
+            >
               Count is {count}
             </button>
           </main>
         );
-      }
+      };
     `,
     "src/main.tsx": text`
       import { StrictMode } from "react";
       import { createRoot } from "react-dom/client";
 
-      import { App } from "./App";
+      import { App } from "./app";
 
-      const container = document.getElementById("root");
-      if (container === null) throw new Error("The app root element is missing.");
+      const container = document.querySelector("#root");
+      if (container === null) {
+        throw new Error("The app root element is missing.");
+      }
 
       createRoot(container).render(
         <StrictMode>
@@ -563,7 +569,8 @@ function viteConfig(selection: FeatureSelection): string {
       ? "react({ compiler: true })"
       : "react()";
   const imports = [
-    `import { defineConfig${has(selection, "control-plane-configuration") ? ", type Plugin" : ""} } from "vite";`,
+    'import { defineConfig } from "vite";',
+    has(selection, "control-plane-configuration") ? 'import type { Plugin } from "vite";' : "",
     'import react from "@vitejs/plugin-react";',
     has(selection, "react-compiler-babel")
       ? 'import { reactCompilerPreset } from "@vitejs/plugin-react";'
@@ -579,51 +586,55 @@ function viteConfig(selection: FeatureSelection): string {
   const middleware = has(selection, "control-plane-configuration")
     ? [
         "const controlPlaneConfigPlugin: Plugin = {",
-        '  name: "control-plane-config",',
         "  configureServer(server) {",
-        '    server.middlewares.use("/__control-plane/config", async (request, response, next) => {',
-        '      if (request.method === "GET") {',
-        "        try {",
-        '          const { readConfiguration } = await import("./src/control-plane/adapters/reference.js");',
-        '          response.setHeader("content-type", "application/json");',
-        "          response.end(JSON.stringify(await readConfiguration()));",
-        "        } catch {",
-        "          response.statusCode = 500;",
-        '          response.end(JSON.stringify({ error: "Configuration is unavailable." }));',
-        "        }",
-        "        return;",
-        "      }",
-        '      if (request.method !== "POST") {',
-        "        next();",
-        "        return;",
-        "      }",
-        '      let body = "";',
-        '      request.on("data", (chunk) => {',
-        "        body += String(chunk);",
-        "      });",
-        '      request.on("end", async () => {',
-        "        try {",
-        "          const { validateConfiguration, writeConfiguration } =",
-        '            await import("./src/control-plane/adapters/reference.js");',
-        "          const value = JSON.parse(body) as unknown;",
-        "          const validation = validateConfiguration(value);",
-        "          if (!validation.valid) {",
-        "            response.statusCode = 400;",
-        "            response.end(JSON.stringify(validation));",
-        "            return;",
+        '    server.middlewares.use("/__control-plane/config", (request, response, next) => {',
+        "      void (async () => {",
+        '        if (request.method === "GET") {',
+        "          try {",
+        '            const { readConfiguration } = await import("./src/control-plane/adapters/reference.js");',
+        '            response.setHeader("content-type", "application/json");',
+        "            response.end(JSON.stringify(await readConfiguration()));",
+        "          } catch {",
+        "            response.statusCode = 500;",
+        '            response.end(JSON.stringify({ error: "Configuration is unavailable." }));',
         "          }",
-        "          await writeConfiguration(value);",
-        '          response.setHeader("content-type", "application/json");',
-        "          response.end(JSON.stringify(validation));",
-        "        } catch {",
-        "          response.statusCode = 400;",
-        "          response.end(",
-        '            JSON.stringify({ valid: false, errors: { configuration: "Invalid JSON." } }),',
-        "          );",
+        "          return;",
         "        }",
-        "      });",
+        '        if (request.method !== "POST") {',
+        "          next();",
+        "          return;",
+        "        }",
+        '        let body = "";',
+        '        request.on("data", (chunk) => {',
+        "          body += String(chunk);",
+        "        });",
+        '        request.on("end", () => {',
+        "          void (async () => {",
+        "            try {",
+        "              const { parseJson, validateConfiguration, writeConfiguration } =",
+        '                await import("./src/control-plane/adapters/reference.js");',
+        "              const value = parseJson(body);",
+        "              const validation = validateConfiguration(value);",
+        "              if (!validation.valid) {",
+        "                response.statusCode = 400;",
+        "                response.end(JSON.stringify(validation));",
+        "                return;",
+        "              }",
+        "              await writeConfiguration(value);",
+        '              response.setHeader("content-type", "application/json");',
+        "              response.end(JSON.stringify(validation));",
+        "            } catch {",
+        "              response.statusCode = 400;",
+        "              response.end(",
+        '                JSON.stringify({ errors: { configuration: "Invalid JSON." }, valid: false }),',
+        "              );",
+        "            }",
+        "          })();",
+        "        });",
+        "      })();",
         "    });",
         "  },",
+        '  name: "control-plane-config",',
         "};",
       ].join("\n")
     : "";
@@ -762,7 +773,7 @@ function exampleTest(selection: FeatureSelection): string {
       import { renderToStaticMarkup } from "react-dom/server";
       import { describe, expect, it, vi } from "vitest";
 
-      import { App } from "../src/App";
+      import { App } from "../src/app";
 
       describe("App", () => {
         it("renders the starter heading and count button", () => {
@@ -800,7 +811,7 @@ function exampleTest(selection: FeatureSelection): string {
       import { renderToStaticMarkup } from "react-dom/server";
       import { describe, expect, it } from "vitest";
 
-      import { App } from "../src/App";
+      import { App } from "../src/app";
 
       describe("App", () => {
         it("renders the starter heading and count button", () => {
@@ -946,7 +957,7 @@ function githubWorkflow(selection: FeatureSelection, mutation: boolean): string 
   return `${lines.join("\n")}\n`;
 }
 
-function shippingGatePolicy(selection: Extract<FeatureSelection, { mode: "preset" }>): string {
+function shippingGatePolicy(selection: FeatureSelection): string {
   return json({ gates: shippingGates(selection) });
 }
 
@@ -986,9 +997,12 @@ function projectReadme(
   const viteReact = has(selection, "vite-react");
   const runScript = (script: string): string =>
     packageScriptCommand(selection.packageManager, script);
+  const chosen =
+    selection.presets ??
+    (selection.mode === "preset" && selection.preset ? [selection.preset] : []);
   const origin =
-    selection.mode === "preset"
-      ? `the ${selection.preset[0]?.toUpperCase()}${selection.preset.slice(1)} preset`
+    chosen.length > 0
+      ? `the ${chosen.map((name) => `${name[0]?.toUpperCase()}${name.slice(1)}`).join(", ")} preset`
       : "individually selected features";
   const inventory = commandInventory(selection, scripts);
   const descriptions: Readonly<Record<string, string>> = {
@@ -1032,7 +1046,7 @@ function projectReadme(
 
     ## Shipping policy
 
-    ${selection.mode === "preset" ? `This project uses the ${selection.preset} shipping preset. Review \`.agent-stack/shipping-gates.json\` before declaring a change shippable.` : "Select a shipping preset when the project needs a defined release gate."}
+    ${selection.mode === "preset" && selection.preset !== undefined ? `This project uses the ${selection.preset} shipping preset. Review \`.agent-stack/shipping-gates.json\` before declaring a change shippable.` : "Select a shipping preset when the project needs a defined release gate."}
     ${selection.mode === "preset" && selection.preset === "medium" ? "Medium is the default recommendation for production projects." : ""}
 
     Add capabilities progressively and record each addition in \`.agent-stack/manifest.json\`.
